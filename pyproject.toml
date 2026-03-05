@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=60.5", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rebel"
+version = "0.0.0"
+description = ""
+authors = [
+    { name = "Luca Alessandrì", email = "l.alessandri@unito.it" },
+    { name = "Davide Colì", email = "davide1936@gmail.com" }
+]
+readme = "README.md"
+requires-python = ">=3.12.3"
+dependencies = [
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
