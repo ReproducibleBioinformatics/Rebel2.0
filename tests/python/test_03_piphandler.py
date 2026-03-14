@@ -112,7 +112,7 @@ def test_pip_install_all(reusable_venv):
     """Test actual installation of packages to the target environment."""
     handler = PipHandler(executable=reusable_venv)
 
-    # Using MarkupSafe as a small, fast-installing package
+    handler.add_package("numpy==1.26.4")
     handler.add_package("MarkupSafe==2.1.3")
 
     # 1. Perform the installation
@@ -120,9 +120,13 @@ def test_pip_install_all(reusable_venv):
     assert resp.returncode == 0
 
     # 2. Verify the package is now present in the environment
-    check_resp = run_command(f"{reusable_venv.pip} show MarkupSafe")  #
-    assert check_resp.returncode == 0, "Package was not found after installation!"
+    check_resp = run_command(f"{reusable_venv.pip} show MarkupSafe")
+    assert check_resp.returncode == 0, "MarkupSafe was not found after installation!"
     assert "Version: 2.1.3" in check_resp.stdout
+
+    check_resp = run_command(f"{reusable_venv.pip} show numpy")
+    assert check_resp.returncode == 0, "Numpy was not found after installation!"
+    assert "Version: 1.26.4" in check_resp.stdout
 
 
 @pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
