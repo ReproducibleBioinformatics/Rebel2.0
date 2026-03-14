@@ -24,3 +24,19 @@ class VirtualEnvCreationFailed(VirtualEnvError):
 
 class PipUpgradeError(VirtualEnvError):
     """Raised when pip fails to upgrade within the new environment."""
+
+
+class PipError(Exception):
+    """Base exception for PipHandler errors."""
+
+
+class PipInvalidPackageError(PipError):
+    """Raised when a package string is improperly formatted."""
+
+
+class PipDryRunError(PipError):
+    """Raised when pip cannot resolve the requested dependencies."""
+
+
+class PipInstallationError(PipError):
+    """Raised when pip fails to install the requested packages."""

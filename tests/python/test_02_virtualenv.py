@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,10 @@ test_versions = [v for v in raw_test_versions.split(";") if v] + [
 ]
 test_versions = sorted(list(set(test_versions)))
 
+TEST_VENV_BASE = Path(
+    os.path.abspath(os.path.join(os.path.dirname(__file__), ".test_venvs"))
+)
+
 
 def __get_version_string(version: str):
     """Helper to normalize version string for comparison."""
@@ -23,7 +28,7 @@ def __get_version_string(version: str):
 
 
 @pytest.mark.parametrize("version", test_versions)
-def test_virtualenv_integration(version, tmp_path):
+def test_virtualenv_integration(version):
     """Comprehensive integration test for virtualenv creation.
 
     For each version, this test verifies:
@@ -36,7 +41,7 @@ def test_virtualenv_integration(version, tmp_path):
     pyenv = PyEnv()
     base_exec = pyenv.install_python(version)
 
-    venv_dir = tmp_path / f"venv_{version.replace('.', '_')}"
+    venv_dir = TEST_VENV_BASE / f"venv_{version.replace('.', '_')}"
 
     venv_execs = create_virtualenv(base_exec, str(venv_dir))
 

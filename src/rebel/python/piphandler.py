@@ -1,0 +1,85 @@
+import os
+import re
+
+from ..tools.execute_shell import ShellResponse, run_command
+from .exceptions import PipDryRunError, PipInstallationError, PipInvalidPackageError
+from .pyenv import PythonExecutable
+
+
+class PipHandler:
+    """Handles package management using a specific Python executable environment."""
+
+    _PACKAGE_PATTERN = re.compile(
+        r"^[a-zA-Z0-9_\-\.]+(?:\s*(?:==|>=|<=|>|<|~=|!=)\s*[a-zA-Z0-9_\-\.\*]+)?$"
+    )
+
+    def __init__(self, executable: PythonExecutable):
+        """Initializes the handler with the target Python executable environment."""
+        self.executable = executable
+        self._packages: list[str] = []
+
+    def add_package(self, package_str: str) -> None:
+        """Validates and adds a single package string to the queue."""
+        package_str = package_str.strip()
+        if not self._PACKAGE_PATTERN.fullmatch(package_str):
+            raise PipInvalidPackageError(f"Invalid package format: '{package_str}'")
+
+        # Prevent duplicate entries in the install command
+        if package_str not in self._packages:
+            self._packages.append(package_str)
+
+    def add_requirements_file(self, file_path: str) -> None:
+        """Reads a requirements file, validates, and adds each package to the queue."""
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError(f"Requirements file not found: {file_path}")
+
+        with open(file_path, "r", encoding="utf-8") as file:
+            lines = file.readlines()
+        lines = [line.strip() for line in lines]
+        lines = [line for line in lines if len(line) > 0 and not line.startswith("#")]
+        lines = [line.split(" #")[0] for line in lines]
+        for package_req in lines:
+            self.add_package(package_req)
+
+    def check_resolvable(self) -> ShellResponse:
+        """Performs a dry-run to check if dependencies can be resolved. Raises PipDryRunError if the resolution fails."""
+        if not self._packages:
+            return ShellResponse(
+                stdout="No packages to check.", stderr="", returncode=0
+            )
+
+        args = " ".join(self._packages)
+        command = f"{self.executable.pip} install --dry-run {args}"
+
+        resp = run_command(command)
+
+        if resp.returncode != 0:
+            raise PipDryRunError(
+                f"Dependency resolution failed with exit code {resp.returncode}.\n"
+                f"Output: {resp.stderr or resp.stdout}"
+            )
+        return resp
+
+    def install_all(self, stream: bool = True) -> ShellResponse:
+        """Installs all queued packages. Raises PipInstallationError if the installation fails."""
+        if not self._packages:
+            return ShellResponse(
+                stdout="No packages to install.", stderr="", returncode=0
+            )
+
+        args = " ".join(self._packages)
+        command = f"{self.executable.pip} install {args}"
+
+        resp = run_command(command, stream=stream)  #
+
+        if resp.returncode != 0:  #
+            raise PipInstallationError(
+                f"Installation failed with exit code {resp.returncode}.\n"
+                f"Output: {resp.stderr or resp.stdout}"
+            )
+        return resp
+
+    @property
+    def packages(self) -> list[str]:
+        """Returns the list of currently queued packages."""
+        return self._packages
