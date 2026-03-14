@@ -1,8 +1,14 @@
 import os
 import re
+from pathlib import Path
 
 from ..tools.execute_shell import ShellResponse, run_command
-from .exceptions import PipDryRunError, PipInstallationError, PipInvalidPackageError
+from .exceptions import (
+    PipDryRunError,
+    PipError,
+    PipInstallationError,
+    PipInvalidPackageError,
+)
 from .pyenv import PythonExecutable
 
 
@@ -78,6 +84,34 @@ class PipHandler:
                 f"Output: {resp.stderr or resp.stdout}"
             )
         return resp
+
+    def get_dist_packages(self) -> Path:
+        """Retrieves the absolute path to the 'site-packages' directory of the target environment.
+
+        This method queries the target Python executable using the `sysconfig` module
+        to identify where third-party packages are installed (the 'platlib' path).
+        This is useful for verifying installation locations or manually inspecting
+        installed distributions.
+
+        Returns:
+            str: The absolute path to the environment's site-packages directory.
+
+        Raises:
+            PipError: If the command fails to execute or the Python environment
+                      is unresponsive.
+        """
+        resp = run_command(
+            f"{self.executable.python} -c \"import sysconfig; print(sysconfig.get_path('platlib'))\""
+        )
+
+        if resp.returncode != 0:
+            raise PipError(
+                f"Failed to determine the site-packages directory for the target environment.\n"
+                f"Output: {resp.stderr or resp.stdout}"
+            )
+
+        site_packages_dir = resp.stdout.strip()
+        return Path(site_packages_dir)
 
     @property
     def packages(self) -> list[str]:

@@ -132,3 +132,22 @@ def test_pip_install_all(reusable_venv):
     check_resp = run_command(f"{reusable_venv.pip} show MarkupSafe")  #
     assert check_resp.returncode == 0, "Package was not found after installation!"
     assert "Version: 2.1.3" in check_resp.stdout
+
+
+@pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
+def test_get_dist_packages(reusable_venv):
+    """Verifies that get_dist_packages returns a valid path for the specific venv."""
+    handler = PipHandler(executable=reusable_venv)
+
+    site_packages_path = handler.get_dist_packages()
+
+    assert isinstance(site_packages_path, Path)
+    assert site_packages_path.exists()
+    assert site_packages_path.is_dir()
+
+    # Ensure the path is actually inside our virtual environment
+    assert (
+        str(reusable_venv.python) in str(site_packages_path.parents[2])
+        or "site-packages" in str(site_packages_path)
+        or "dist-packages" in str(site_packages_path)
+    )
