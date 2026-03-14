@@ -20,4 +20,4 @@ jobs:
           cache: 'pip'
 
       - name: Run Lint Check
-        run: make check
+        run: make lint-check

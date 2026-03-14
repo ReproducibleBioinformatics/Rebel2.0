@@ -41,7 +41,7 @@ class PyEnv:
         _LTS_PYTHON_VERSION: Default version used if no version is specified.
     """
 
-    _VERSION_PATTERN = r"[23]\.(\d\d?t?\.)*(\d\d?t?(-dev)?)"
+    _VERSION_PATTERN = r"3\.(\d\d?)\.(\d\d?)t?"
     _LTS_PYTHON_VERSION = get_env_parameter("LTS_PYTHON_VERSION")
 
     def __init__(self):
@@ -76,6 +76,15 @@ class PyEnv:
             raise PyEnvNotFound("Could not determine pyenv root.")
         self._pyenv_root = root_resp.stdout.strip()
 
+    def _is_good_version(self, version: str):
+        if not re.fullmatch(PyEnv._VERSION_PATTERN, version):
+            return False
+        subversion = int(re.match(PyEnv._VERSION_PATTERN, version).group(1))
+        if subversion != 7:
+            return subversion > 7
+        subsubversion = int(re.match(PyEnv._VERSION_PATTERN, version).group(2))
+        return subsubversion > 2
+
     def _get_available_versions(self):
         """Fetches and filters installable Python versions from pyenv.
 
@@ -90,9 +99,7 @@ class PyEnv:
             raise PyEnvError("Failed to fetch available python versions from pyenv.")
 
         raw_versions = [x.strip() for x in resp.stdout.splitlines()]
-        self._available_versions = [
-            x for x in raw_versions if re.fullmatch(PyEnv._VERSION_PATTERN, x)
-        ]
+        self._available_versions = [x for x in raw_versions if self._is_good_version(x)]
 
     def _get_executables(self, version: str) -> PythonExecutable:
         """Helper to construct paths for python and pip binaries.
