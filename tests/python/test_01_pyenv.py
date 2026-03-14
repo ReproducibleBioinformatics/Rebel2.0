@@ -7,7 +7,10 @@ from rebel.python.pyenv import PyEnv, VersionNotFoundError
 from rebel.tools.utils import get_env_parameter
 
 raw_test_versions = get_env_parameter("PYTHON_TEST_VERSIONS", default="")
-test_versions = raw_test_versions.split(";")
+test_versions = [v for v in raw_test_versions.split(";") if v] + [
+    PyEnv._LTS_PYTHON_VERSION
+]
+test_versions = sorted(list(set(test_versions)))
 
 
 def __correct_version(version: str, stdout: str):
@@ -25,25 +28,6 @@ def test_pyenv_initialization():
 
     # Verify the LTS version is recognized as available
     assert pyenv._LTS_PYTHON_VERSION in pyenv.available_versions
-
-
-def test_install_existing_version():
-    """Test that installing an already installed version returns valid paths immediately."""
-    pyenv = PyEnv()
-    lts_version = pyenv._LTS_PYTHON_VERSION
-
-    # This should be practically instantaneous since it's in Dockerfile.base
-    execs = pyenv.install_python(lts_version)
-
-    assert os.path.exists(execs.python)
-    assert os.path.exists(execs.pip)
-    assert os.access(execs.python, os.X_OK)
-
-    # Execute the specific python binary to check its reported version
-    result = subprocess.run([execs.python, "--version"], capture_output=True, text=True)
-
-    assert result.returncode == 0
-    assert __correct_version(lts_version, result.stdout)
 
 
 @pytest.mark.parametrize("new_version", test_versions)
