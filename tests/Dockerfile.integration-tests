@@ -1,7 +1,6 @@
 FROM rebel-base
 
-ENV PYTHON_TEST_VERSIONS=3.7.3;3.8.3;3.9.21;3.10.16;3.11.4;3.12.8;3.13.0;3.13.0t;3.13.10;3.14.0;3.14.3t
-
+ENV PYTHON_TEST_VERSIONS=3.7.3;3.8.3;3.9.21;3.10.16;3.11.4;3.12.8;3.13.0t;3.13.10;3.14.0;3.14.3t
 
 RUN pip install --no-cache-dir pytest python-dotenv
 

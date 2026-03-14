@@ -12,3 +12,15 @@ class PythonInstallationError(PyEnvError):
 
 class VersionNotFoundError(PyEnvError):
     """Raised when the requested Python version is not available for installation."""
+
+
+class VirtualEnvError(Exception):
+    """Base exception for virtualenv operations."""
+
+
+class VirtualEnvCreationFailed(VirtualEnvError):
+    """Raised when the venv module fails to create an environment."""
+
+
+class PipUpgradeError(VirtualEnvError):
+    """Raised when pip fails to upgrade within the new environment."""
