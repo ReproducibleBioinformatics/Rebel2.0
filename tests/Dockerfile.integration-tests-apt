@@ -1,0 +1,11 @@
+FROM rebel-base
+
+WORKDIR /app
+
+COPY pyproject.toml .
+COPY src/ ./src/
+COPY tests/ ./tests/
+
+RUN pip install --no-cache-dir "/app[test]"
+
+CMD ["pytest", "-v", "tests/apt"]

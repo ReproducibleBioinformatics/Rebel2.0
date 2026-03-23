@@ -4,7 +4,7 @@ BIN := $(VENV)/bin
 
 .PHONY: install lint check clean
 
-(VENV):
+$(VENV):
 	$(PYTHON) -m venv $(VENV)
 	$(BIN)/pip install --upgrade pip
 
@@ -22,9 +22,13 @@ lint-check: install
 build-base:
 	docker build -t rebel-base -f src/rebel/docker/Dockerfile.base .
 
-integration-test: build-base
-	docker build -t rebel-test -f tests/Dockerfile.integration-tests .
-	docker run rebel-test
+integration-test-python: build-base
+	docker build -t rebel-test-python -f tests/Dockerfile.integration-tests-python .
+	docker run rebel-test-python
+
+integration-test-apt: build-base
+	docker build -t rebel-test-apt -f tests/Dockerfile.integration-tests-apt .
+	docker run rebel-test-apt
 
 clean:
 	rm -rf $(VENV)
