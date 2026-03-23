@@ -1,0 +1,92 @@
+name: CI Pipeline - Integration Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-images:
+    name: Build Docker Images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build All Images
+        run: |
+          make build-test-python
+          make build-test-apt
+
+      - name: Save Docker Images to Tar
+        run: docker save rebel-base rebel-test-python rebel-test-apt -o docker-images.tar
+
+      - name: Upload Images Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-images
+          path: docker-images.tar
+          retention-days: 1 # We only need this for the duration of the pipeline
+
+  test-python:
+    name: Python Integration Tests
+    needs: build-images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # Prevents cancelling all jobs if one Python version fails
+      max-parallel: 8
+      matrix:
+        python-version:
+          - "3.7.3"
+          - "3.7.17"
+          - "3.8.0"
+          - "3.8.20"
+          - "3.9.0"
+          - "3.9.25"
+          - "3.10.0"
+          - "3.10.20"
+          - "3.11.0"
+          - "3.11.15"
+          - "3.12.0"
+          - "3.12.13"
+          - "3.13.0"
+          - "3.13.12"
+          - "3.13.12t"
+          - "3.14.0"
+          - "3.14.3"
+          - "3.14.3t"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Images Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-images
+
+      - name: Load Docker Images
+        run: docker load -i docker-images.tar
+
+      - name: Run Python tests
+        run: make run-test-python PYTHON_TEST_VERSIONS=${{ matrix.python-version }}
+
+  test-apt:
+    name: APT Integration Tests
+    needs: build-images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Images Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-images
+
+      - name: Load Docker Images
+        run: docker load -i docker-images.tar
+
+      - name: Run APT integration tests
+        run: make run-test-apt

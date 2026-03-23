@@ -2,9 +2,9 @@ PYTHON := python
 VENV := venv
 BIN := $(VENV)/bin
 
-PYTHON_TEST_VERSIONS ?= 3.12.12
+PYTHON_TEST_VERSIONS ?= 3.12.13
 
-.PHONY: install lint check clean
+.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt run-test-python run-test-apt integration-test-python integration-test-apt clean
 
 $(VENV):
 	$(PYTHON) -m venv $(VENV)
@@ -13,24 +13,32 @@ $(VENV):
 setup-env: $(VENV) 
 	$(BIN)/pip install ruff==0.15.4
 
-lint: install
+lint: setup-env
 	$(BIN)/ruff check --fix .
 	$(BIN)/ruff format .
 
-lint-check: install
+lint-check: setup-env
 	$(BIN)/ruff check .
 	$(BIN)/ruff format --check .
 
 build-base:
 	docker build -t rebel-base -f src/rebel/docker/Dockerfile.base .
 
-integration-test-python: build-base
+build-test-python: build-base
 	docker build -t rebel-test-python -f tests/Dockerfile.integration-tests-python .
+
+build-test-apt: build-base
+	docker build -t rebel-test-apt -f tests/Dockerfile.integration-tests-apt .
+
+run-test-python:
 	docker run --rm -e PYTHON_TEST_VERSIONS=$(PYTHON_TEST_VERSIONS) rebel-test-python
 
-integration-test-apt: build-base
-	docker build -t rebel-test-apt -f tests/Dockerfile.integration-tests-apt .
-	docker run rebel-test-apt
+run-test-apt:
+	docker run --rm rebel-test-apt
+
+# Retain your original targets for local development convenience
+integration-test-python: build-test-python run-test-python
+integration-test-apt: build-test-apt run-test-apt
 
 clean:
 	rm -rf $(VENV)

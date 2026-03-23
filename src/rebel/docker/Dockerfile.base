@@ -1,7 +1,7 @@
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV LTS_PYTHON_VERSION=3.12.12
+ENV LTS_PYTHON_VERSION=3.12.13
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
