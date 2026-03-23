@@ -3,6 +3,7 @@ import sys
 from typing import List
 
 from ..tools.execute_shell import run_command
+from .exceptions import AptError
 
 
 def get_minimal_apt_packages(package_list: List[str]) -> List[str]:
@@ -43,3 +44,45 @@ def get_minimal_apt_packages(package_list: List[str]) -> List[str]:
                 minimal_packages.remove(other_pkg)
 
     return sorted(list(minimal_packages))
+
+
+def get_recursive_dependencies(
+    package_names: list[str], include_self: bool = True
+) -> set[str]:
+    """Queries apt-cache to find the full recursive dependency tree.
+
+    Raises:
+        AptError: If apt-cache fails to execute or package names are invalid.
+    """
+    if not package_names:
+        return set()
+
+    pkgs_arg = " ".join(package_names)
+
+    # --recurse: follow the tree
+    # --no-...: ignore suggested/recommended/conflicting packages
+    cmd = (
+        f"apt-cache depends --recurse --no-recommends --no-suggests "
+        f"--no-conflicts --no-breaks --no-replaces --no-enhances {pkgs_arg}"
+    )
+
+    resp = run_command(cmd)
+
+    if resp.returncode != 0:
+        raise AptError(
+            f"Failed to resolve dependencies for packages: {pkgs_arg}. "
+            f"Apt-cache returned: {resp.stderr or resp.stdout}"
+        )
+
+    dependencies = {
+        line.strip()
+        for line in resp.stdout.splitlines()
+        if line.strip() and not any(c in line for c in (":", "<", ">", "|", "["))
+    }
+
+    if include_self:
+        dependencies.update(package_names)
+    else:
+        dependencies.difference_update(package_names)
+
+    return dependencies

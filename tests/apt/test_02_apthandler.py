@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from rebel.apt.apthandler import AptHandler
-from rebel.apt.exceptions import AptInstallationError, AptInvalidPackageError
+from rebel.apt.exceptions import AptError, AptInstallationError, AptInvalidPackageError
 
 
 @pytest.fixture(scope="function")
@@ -59,3 +59,78 @@ def test_add_package_validation_logic(handler):
 
     handler.add_package("valid-package-123")
     assert "valid-package-123" in handler.packages
+
+
+def test_save_as_debs_creates_directory_and_downloads(handler, tmp_path):
+    """Integration: Verifies that debs are downloaded to a new directory."""
+    # We use a small, common package to keep the test fast
+    pkg = "hello"
+    handler.add_package(pkg)
+
+    output_dir = tmp_path / "test_debs"
+    result = handler.save_as_debs(output_dir)
+
+    assert result.returncode == 0
+    assert output_dir.exists()
+
+    deb_files = list(output_dir.glob("*.deb"))
+    assert len(deb_files) > 0
+    assert any(pkg in f.name for f in deb_files)
+
+
+def test_save_as_debs_with_dependencies(handler, tmp_path):
+    """Integration: Verifies that dependencies are also downloaded."""
+    # 'curl' has clear dependencies like 'libc6' and 'libcurl4'
+    handler.add_package("curl")
+    output_dir = tmp_path / "curl_deps"
+
+    handler.save_as_debs(output_dir)
+
+    deb_names = [f.name for f in output_dir.glob("*.deb")]
+
+    # The folder should contain more than just curl.deb
+    assert len(deb_names) > 1
+    # Check for a fundamental dependency (usually libc6)
+    assert any("libc6" in name for name in deb_names)
+
+
+def test_save_as_debs_empty_queue(handler, tmp_path):
+    """Integration: Verifies behavior when no packages are queued."""
+    output_dir = tmp_path / "empty_dir"
+
+    result = handler.save_as_debs(output_dir)
+
+    assert "No packages to save" in result.stdout
+    assert result.returncode == 0
+    assert not output_dir.exists()
+
+
+def test_save_as_debs_invalid_package_raises_error(handler, tmp_path):
+    """Integration: Verifies that a non-existent package triggers an AptError."""
+    handler.add_package("this-package-is-fake-999")
+    output_dir = tmp_path / "error_dir"
+
+    with pytest.raises(AptError) as excinfo:
+        handler.save_as_debs(output_dir)
+
+    # The error should come from the dependency resolution or download step
+    assert "Failed to resolve" in str(excinfo.value) or "download failed" in str(
+        excinfo.value
+    )
+
+
+def test_save_as_debs_handles_existing_directory(handler, tmp_path):
+    """Integration: Verifies that it works even if the directory already exists."""
+    handler.add_package("hello")
+    output_dir = tmp_path / "existing_dir"
+    output_dir.mkdir()
+
+    # Create a dummy file to ensure it's not wiped (unless that's intended behavior)
+    dummy_file = output_dir / "keep_me.txt"
+    dummy_file.write_text("test")
+
+    result = handler.save_as_debs(output_dir)
+
+    assert result.returncode == 0
+    assert (output_dir / "keep_me.txt").exists()
+    assert len(list(output_dir.glob("*.deb"))) > 0

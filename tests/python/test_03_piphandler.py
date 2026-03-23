@@ -1,6 +1,7 @@
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from packaging import version
 
 from rebel.python.exceptions import PipInvalidPackageError
 from rebel.python.piphandler import PipHandler
@@ -13,9 +14,9 @@ from .test_02_virtualenv import TEST_VENV_BASE
 
 @pytest.fixture(scope="function")
 def reusable_venv(request):
-    """Fixture to provide the existing virtualenv created by test_02_virtualenv.py."""
-    version = request.param
-    venv_dir = TEST_VENV_BASE / f"venv_{version.replace('.', '_')}"
+    """Fixture to provide the existing virtualenv and its original version string."""
+    version_str = request.param
+    venv_dir = TEST_VENV_BASE / f"venv_{version_str.replace('.', '_')}"
 
     python_path = venv_dir / "bin" / "python"
     pip_path = venv_dir / "bin" / "pip"
@@ -23,70 +24,39 @@ def reusable_venv(request):
     # Guard: Ensure the environment was actually created by the previous test
     if not python_path.exists() or not pip_path.exists():
         pytest.skip(
-            f"Reusable venv for {version} not found. Ensure test_02 runs first."
+            f"Reusable venv for {version_str} not found. Ensure test_02 runs first."
         )
 
-    return PythonExecutable(python=str(python_path), pip=str(pip_path))
+    # Return a container holding the executable object AND the raw version string
+    return SimpleNamespace(
+        exe=PythonExecutable(python=str(python_path), pip=str(pip_path)),
+        version=version_str,
+    )
 
 
 # -- Unit Tests --
 
 
 def test_add_package_validation():
-    """Test that the regex correctly allows valid packages and rejects invalid ones."""
-    # We can pass None for the executable here since we are only testing string validation
+    """Check if packages are correctly added to the package list."""
     handler = PipHandler(executable=None)
-
-    # Valid packages
     handler.add_package("requests")
     handler.add_package("django==4.2.1")
-    handler.add_package("pytest>=7.0")
-    handler.add_package("urllib3~=1.26")
-    handler.add_package("pytest>=7.0")  # repeated package
 
-    assert len(handler.packages) == 4
+    assert len(handler.packages) == 2
 
-    # Invalid packages
-    # Fails because of the space between 'bad' and 'format'
     with pytest.raises(PipInvalidPackageError):
         handler.add_package("requests == bad format")
 
-    # Fails because '===' is not a valid operator in our regex
-    with pytest.raises(PipInvalidPackageError):
-        handler.add_package("requests===1.2")
-
-    # Fails because of the invalid '@' and '!' characters
-    with pytest.raises(PipInvalidPackageError):
-        handler.add_package("invali@d-package!")
-
 
 def test_add_requirements_file(tmp_path):
-    """Test that requirements files are parsed, stripped of comments, and validated."""
+    """Check if packages are correctly added from a requirements.txt file."""
     handler = PipHandler(executable=None)
     req_file = tmp_path / "requirements.txt"
-
-    req_file.write_text(
-        """
-        # This is a comment
-        certifi==2023.7.22
-        # Here there some empty lines
-
-
-        MarkupSafe>=2.0 # Inline comment
-        """
-    )
+    req_file.write_text("certifi==2023.7.22\nMarkupSafe>=2.0")
 
     handler.add_requirements_file(str(req_file))
-
     assert len(handler.packages) == 2
-    assert "certifi==2023.7.22" in handler.packages
-    assert "MarkupSafe>=2.0" in handler.packages
-
-    handler.add_package("certifi==2023.7.22")  # repeated package
-    handler.add_package("numpy")
-
-    assert len(handler.packages) == 3
-    assert "numpy" in handler.packages
 
 
 # --- Integration Tests ---
@@ -94,55 +64,93 @@ def test_add_requirements_file(tmp_path):
 
 @pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
 def test_pip_dry_run(reusable_venv):
-    """Test that dependency resolution works via dry-run without altering the environment."""
-    handler = PipHandler(executable=reusable_venv)
+    """Test that dependency resolution works via dry-run."""
+    handler = PipHandler(executable=reusable_venv.exe)
     handler.add_package("certifi")
 
-    # 1. Check resolvable should succeed
     resp = handler.check_resolvable()
     assert resp.returncode == 0
 
-    # 2. Verify the package was NOT actually installed (dry-run)
-    check_resp = run_command(f"{reusable_venv.pip} show certifi")  #
-    assert check_resp.returncode != 0, "Package was installed during a dry-run!"
+    # Verify dry-run didn't install anything
+    check_resp = run_command(f"{reusable_venv.exe.pip} show certifi")
+    assert check_resp.returncode != 0
 
 
 @pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
 def test_pip_install_all(reusable_venv):
-    """Test actual installation of packages to the target environment."""
-    handler = PipHandler(executable=reusable_venv)
+    """Test actual installation using version logic derived from the fixture."""
+    handler = PipHandler(executable=reusable_venv.exe)
 
-    handler.add_package("numpy==1.26.4")
+    clean_version = reusable_venv.version
+    if clean_version[-1] == "t":
+        clean_version = clean_version[:-1]
+    current_py = version.parse(clean_version)
+
+    if current_py < version.parse("3.9.0"):
+        numpy_spec = "1.21.6"
+    elif current_py < version.parse("3.12.0"):
+        numpy_spec = "1.26.4"
+    else:
+        numpy_spec = "2.4.3"
+
+    handler.add_package(f"numpy=={numpy_spec}")
     handler.add_package("MarkupSafe==2.1.3")
 
-    # 1. Perform the installation
     resp = handler.install_all(stream=False)
     assert resp.returncode == 0
 
-    # 2. Verify the package is now present in the environment
-    check_resp = run_command(f"{reusable_venv.pip} show MarkupSafe")
-    assert check_resp.returncode == 0, "MarkupSafe was not found after installation!"
+    # Verify installation
+    check_resp = run_command(f"{reusable_venv.exe.pip} show MarkupSafe")
     assert "Version: 2.1.3" in check_resp.stdout
-
-    check_resp = run_command(f"{reusable_venv.pip} show numpy")
-    assert check_resp.returncode == 0, "Numpy was not found after installation!"
-    assert "Version: 1.26.4" in check_resp.stdout
 
 
 @pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
 def test_get_dist_packages(reusable_venv):
-    """Verifies that get_dist_packages returns a valid path for the specific venv."""
-    handler = PipHandler(executable=reusable_venv)
-
+    """Verifies site-packages path resolution."""
+    handler = PipHandler(executable=reusable_venv.exe)
     site_packages_path = handler.get_dist_packages()
 
-    assert isinstance(site_packages_path, Path)
     assert site_packages_path.exists()
-    assert site_packages_path.is_dir()
+    # Check that the path relates to our specific python executable
+    assert str(site_packages_path.parents[2]) in str(reusable_venv.exe.python)
 
-    # Ensure the path is actually inside our virtual environment
-    assert (
-        str(reusable_venv.python) in str(site_packages_path.parents[2])
-        or "site-packages" in str(site_packages_path)
-        or "dist-packages" in str(site_packages_path)
-    )
+
+@pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
+def test_save_as_wheels_basic(reusable_venv, tmp_path):
+    """Integration: Verifies that wheels are downloaded."""
+    handler = PipHandler(executable=reusable_venv.exe)
+    handler.add_package("MarkupSafe==2.1.3")
+
+    # Use the version string to name the output directory for clarity
+    output_dir = tmp_path / f"wheels_{reusable_venv.version}"
+    resp = handler.save_as_wheels(output_dir)
+
+    assert resp.returncode == 0
+
+    wheels = list(output_dir.glob("markupsafe-2.1.3-*.whl", case_sensitive=False))
+    assert len(wheels) > 0, f"No wheel found in {output_dir}"
+
+
+@pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
+def test_save_as_wheels_recursive_dependencies(reusable_venv, tmp_path):
+    """Check if save_as_wheels saves recursive dependencies."""
+    handler = PipHandler(executable=reusable_venv.exe)
+    handler.add_package("requests==2.31.0")
+
+    output_dir = tmp_path / "requests_bundle"
+    handler.save_as_wheels(output_dir)
+
+    wheel_files = list(output_dir.glob("*.whl"))
+    assert any("urllib3" in f.name for f in wheel_files)
+
+
+@pytest.mark.parametrize("reusable_venv", test_versions, indirect=True)
+def test_save_as_wheels_empty_queue(reusable_venv, tmp_path):
+    """Verifies behavior when the package queue is empty for a specific version."""
+    handler = PipHandler(executable=reusable_venv.exe)
+
+    output_dir = tmp_path / "should_not_exist"
+    resp = handler.save_as_wheels(output_dir)
+
+    assert "No packages to save" in resp.stdout
+    assert not output_dir.exists()

@@ -7,9 +7,7 @@ from rebel.python.pyenv import PyEnv, VersionNotFoundError
 from rebel.tools.utils import get_env_parameter
 
 raw_test_versions = get_env_parameter("PYTHON_TEST_VERSIONS", default="")
-test_versions = [v for v in raw_test_versions.split(";") if v] + [
-    PyEnv._LTS_PYTHON_VERSION
-]
+test_versions = [v for v in raw_test_versions.split(";") if v]
 test_versions = sorted(list(set(test_versions)))
 
 

@@ -2,6 +2,8 @@ PYTHON := python
 VENV := venv
 BIN := $(VENV)/bin
 
+PYTHON_TEST_VERSIONS ?= 3.12.12
+
 .PHONY: install lint check clean
 
 $(VENV):
@@ -24,7 +26,7 @@ build-base:
 
 integration-test-python: build-base
 	docker build -t rebel-test-python -f tests/Dockerfile.integration-tests-python .
-	docker run rebel-test-python
+	docker run --rm -e PYTHON_TEST_VERSIONS=$(PYTHON_TEST_VERSIONS) rebel-test-python
 
 integration-test-apt: build-base
 	docker build -t rebel-test-apt -f tests/Dockerfile.integration-tests-apt .

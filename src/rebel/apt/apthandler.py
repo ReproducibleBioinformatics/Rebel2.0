@@ -1,7 +1,9 @@
 import re
+from pathlib import Path
 from typing import List
 
 from ..tools.execute_shell import ShellResponse, run_command
+from .aptcache import get_minimal_apt_packages, get_recursive_dependencies
 from .exceptions import (
     AptError,
     AptInstallationError,
@@ -61,6 +63,50 @@ class AptHandler:
         command = f"dpkg-query -W -f='${{Status}}' {package_name}"
         resp = run_command(command)
         return resp.returncode == 0 and "install ok installed" in resp.stdout
+
+    def save_as_debs(self, output_dir: str | Path) -> ShellResponse:
+        """Saves all queued packages and their entire dependency tree as .deb files.
+
+        Args:
+            output_dir: Local path where .deb files will be stored.
+
+        Raises:
+            AptError: If dependency resolution or downloading fails.
+        """
+        if not self._packages:
+            return ShellResponse(stdout="No packages to save.", stderr="", returncode=0)
+
+        out_path = Path(output_dir).absolute()
+        out_path.mkdir(parents=True, exist_ok=True)
+
+        try:
+            # Step 1: Remove redundant packages (e.g., if both parent and child are in queue)
+            minimal_parents = get_minimal_apt_packages(self._packages)
+
+            # Step 2: Get the absolute full list of every package needed for the tree
+            full_tree = get_recursive_dependencies(minimal_parents)
+            pkg_args = " ".join(full_tree)
+
+            # Step 3: Download debs to the target directory
+            command = f"cd {out_path} && {self._prefix}apt-get download {pkg_args}"
+
+            print(f"Downloading {len(full_tree)} .deb files to {out_path}...")
+            resp = run_command(command, stream=True)
+
+            if resp.returncode != 0:
+                raise AptError(
+                    f"Apt-get download failed with exit code {resp.returncode}.\n"
+                    f"Output: {resp.stderr or resp.stdout}"
+                )
+
+            return resp
+
+        except Exception as e:
+            if not isinstance(e, AptError):
+                raise AptError(
+                    f"An unexpected error occurred during DEB serialization: {str(e)}"
+                )
+            raise
 
     @property
     def packages(self) -> List[str]:

@@ -113,6 +113,39 @@ class PipHandler:
         site_packages_dir = resp.stdout.strip()
         return Path(site_packages_dir)
 
+    def save_as_wheels(self, output_dir: str | Path) -> ShellResponse:
+        """Downloads and builds wheel archives for all queued packages and their dependencies.
+
+        Args:
+            output_dir: The directory where the .whl files will be saved.
+
+        Returns:
+            ShellResponse: The result of the pip wheel command.
+
+        Raises:
+            PipError: If the wheel creation process fails.
+        """
+        if not self._packages:
+            return ShellResponse(
+                stdout="No packages to save as wheels.", stderr="", returncode=0
+            )
+
+        out_path = Path(output_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+
+        package_args = " ".join(self._packages)
+        command = f"{self.executable.pip} wheel --wheel-dir={out_path} {package_args}"
+
+        resp = run_command(command)
+
+        if resp.returncode != 0:
+            raise PipError(
+                f"Failed to create wheels in {output_dir}. Exit code {resp.returncode}.\n"
+                f"Output: {resp.stderr or resp.stdout}"
+            )
+
+        return resp
+
     @property
     def packages(self) -> list[str]:
         """Returns the list of currently queued packages."""
