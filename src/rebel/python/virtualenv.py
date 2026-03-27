@@ -6,7 +6,7 @@ from .exceptions import PipUpgradeError, VirtualEnvCreationFailed
 from .pyenv import PythonExecutable
 
 
-def create_virtualenv(exec: PythonExecutable, path: str) -> PythonExecutable:
+def create_virtualenv(exec: PythonExecutable, path: str | Path) -> PythonExecutable:
     """Creates a new Python virtual environment using the specified executable.
 
     This function uses the standard library 'venv' module to initialize a

@@ -4,24 +4,12 @@ from pathlib import Path
 from .exceptions import FolderNotExists, LddCommandFailed
 from .execute_shell import run_command
 
+# Regex to detect auditwheel mangled names: e.g., liblzma-61b1002e.so.5
+MANGLED_LIB_PATTERN = re.compile(r"-[0-9a-f]{8}\.so")
+
 
 def find_compiled_binaries(path: str | Path) -> list[Path]:
-    """Recursively finds compiled binary files in a given directory.
-
-    Searches for files with a '.so' extension (including versioned suffixes
-    like .so.1) or a '.o' extension within the specified directory tree.
-
-    Args:
-        path: The directory path to search for compiled binaries.
-
-    Returns:
-        A list of absolute Path objects pointing to the discovered
-        compiled binaries.
-
-    Raises:
-        FolderNotExists: If the provided path does not exist or is not
-            a directory.
-    """
+    """Recursively finds compiled binary files in a given directory."""
     path = Path(path)
     compiled_binaries = []
     if not path.is_dir():
@@ -41,34 +29,42 @@ def find_compiled_binaries(path: str | Path) -> list[Path]:
 
 
 def check_binaries_for_missing_deps(path: str | Path):
-    """Checks compiled binaries in a path for missing shared library dependencies.
+    """Checks compiled binaries for missing shared library dependencies.
 
-    Uses the 'ldd' command-line tool on each discovered binary to identify
-    links to shared libraries that are marked as 'not found'.
+    Iterates through binaries at a given path using `ldd`. It filters out
+    internally mangled libraries (common in Python wheels) that `ldd` may
+    falsely report as missing because they are loaded at runtime via RPATH.
 
     Args:
-        path: The directory path containing the binaries to inspect.
+        path: The directory path or file path to scan for compiled binaries.
 
     Returns:
-        A sorted list of unique error messages or library names that
-        were reported as missing by ldd.
+        A set of unique missing library names (e.g., {"libssl.so.1.1"}).
 
     Raises:
-        LddCommandFailed: If the ldd command execution fails for any
-            of the binaries.
+        LddCommandFailed: If the `ldd` command returns a non-zero exit code.
     """
     binaries = find_compiled_binaries(path)
-    results = []
+    results = set()  # Use a set to avoid duplicates automatically
+
     for binary in binaries:
         cmd = f"ldd {str(binary)}"
         resp = run_command(cmd)
+
         if resp.returncode != 0:
             raise LddCommandFailed(f"Command '{cmd}' failed with error: {resp.stderr}")
-        missing = [
-            line.strip()
-            for line in resp.stdout.splitlines()
-            if "not found" in line.lower()
-        ]
-        if missing:
-            results.extend(missing)
-    return sorted(results)
+
+        for line in resp.stdout.splitlines():
+            if "not found" in line.lower():
+                # Extract the library name (the part before '=>')
+                parts = line.split("=>")
+                lib_name = parts[0].strip()
+
+                # Check if this is a mangled internal wheel library
+                # If it is mangled, it's bundled in the wheel and ldd just can't see it.
+                if MANGLED_LIB_PATTERN.search(lib_name):
+                    continue
+
+                results.add(lib_name)
+
+    return sorted(list(results))
