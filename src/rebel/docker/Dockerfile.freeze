@@ -1,0 +1,18 @@
+FROM rebel-base:latest
+
+WORKDIR /rebel
+
+ENV APP_FOLDER=/app
+ENV CONFIG_PATH=/config/config.json
+ENV BUNDLE_FOLDER=/bundle
+
+ENV LTS_PYTHON_VERSION=3.12.13
+
+COPY src/ ./src
+COPY pyproject.toml .
+
+RUN pip install --upgrade pip && pip install "."
+
+WORKDIR /app
+
+CMD ["rebel-freeze"]

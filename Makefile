@@ -4,13 +4,14 @@ BIN := $(VENV)/bin
 
 PYTHON_TEST_VERSIONS ?= 3.12.13
 
-.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt run-test-python run-test-apt integration-test-python integration-test-apt clean
+.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt run-test-python run-test-apt integration-test-python integration-test-apt clean build-freeze
 
 $(VENV):
 	$(PYTHON) -m venv $(VENV)
 	$(BIN)/pip install --upgrade pip
 
-setup-env: $(VENV) 
+setup-env: $(VENV)
+	$(BIN)/pip install --upgrade pip    
 	$(BIN)/pip install ruff==0.15.4
 
 lint: setup-env
@@ -30,11 +31,20 @@ build-test-python: build-base
 build-test-apt: build-base
 	docker build -t rebel-test-apt -f tests/Dockerfile.integration-tests-apt .
 
+build-freeze: build-base
+	docker build -t rebel-freeze -f src/rebel/docker/Dockerfile.freeze .
+
 run-test-python:
 	docker run --rm -e PYTHON_TEST_VERSIONS=$(PYTHON_TEST_VERSIONS) rebel-test-python
 
 run-test-apt:
 	docker run --rm rebel-test-apt
+
+run-freeze: build-freeze
+	docker run --rm \
+		-v $(shell pwd)/builds/config.json:/config/config.json \
+		-v $(shell pwd)/builds:/bundle \
+		rebel-freeze
 
 # Retain your original targets for local development convenience
 integration-test-python: build-test-python run-test-python
