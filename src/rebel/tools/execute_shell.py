@@ -1,3 +1,4 @@
+import logging
 import subprocess
 import sys
 import threading
@@ -15,12 +16,16 @@ class ShellResponse:
 
 
 def execute_shell(
-    command: str, input_data: Optional[str] = None, timeout: Optional[float] = None
+    command: str,
+    input_data: Optional[str] = None,
+    timeout: Optional[float] = None,
+    logger: Optional[logging.Logger] = None,
+    log_level: int = logging.DEBUG,
 ) -> ShellResponse:
-    """Executes a shell command using communicate(), blocking until completion.
+    """Executes a shell command using communicate(), blocking until completion."""
+    if logger:
+        logger.debug(f"Executing standard shell command: {command}")
 
-    Best for standard execution, especially when passing data to stdin.
-    """
     process = subprocess.Popen(
         command,
         shell=True,
@@ -35,24 +40,39 @@ def execute_shell(
     except subprocess.TimeoutExpired:
         process.kill()
         stdout, stderr = process.communicate()
+        if logger:
+            logger.error(f"Command timed out: {command}")
         raise subprocess.TimeoutExpired(
             process.args, timeout, output=stdout, stderr=stderr
         )
 
+    stdout_str = (stdout or "").strip()
+    stderr_str = (stderr or "").strip()
+
+    # Log the final output block if a logger was provided
+    if logger:
+        if stdout_str:
+            logger.log(log_level, stdout_str)
+        if stderr_str:
+            logger.error(stderr_str)
+
     return ShellResponse(
-        stdout=(stdout or "").strip(),
-        stderr=(stderr or "").strip(),
+        stdout=stdout_str,
+        stderr=stderr_str,
         returncode=process.returncode,
     )
 
 
 def execute_shell_streaming(
-    command: str, timeout: Optional[float] = None
+    command: str,
+    timeout: Optional[float] = None,
+    logger: Optional[logging.Logger] = None,
+    log_level: int = logging.INFO,
 ) -> ShellResponse:
-    """Executes a shell command and streams output in real-time using threads.
+    """Executes a shell command and streams output in real-time using threads."""
+    if logger:
+        logger.debug(f"Executing streaming shell command: {command}")
 
-    Best for long-running scripts where you need real-time console feedback.
-    """
     process = subprocess.Popen(
         command,
         shell=True,
@@ -65,20 +85,27 @@ def execute_shell_streaming(
     stdout_captured: List[str] = []
     stderr_captured: List[str] = []
 
-    def stream_reader(pipe, log_list, target_stream):
+    def stream_reader(pipe, log_list, target_stream, logger_obj, level):
         """Reads lines from a pipe, logs them, and mirrors them to the stream."""
         for line in iter(pipe.readline, ""):
             if line:
                 log_list.append(line)
-                target_stream.write(line)
-                target_stream.flush()
+                if logger_obj:
+                    # Strip trailing newline because logger adds its own
+                    logger_obj.log(level, line.rstrip("\n"))
+                else:
+                    target_stream.write(line)
+                    target_stream.flush()
         pipe.close()
 
     stdout_thread = threading.Thread(
-        target=stream_reader, args=(process.stdout, stdout_captured, sys.stdout)
+        target=stream_reader,
+        args=(process.stdout, stdout_captured, sys.stdout, logger, log_level),
     )
+    # Force stderr to map to logging.ERROR
     stderr_thread = threading.Thread(
-        target=stream_reader, args=(process.stderr, stderr_captured, sys.stderr)
+        target=stream_reader,
+        args=(process.stderr, stderr_captured, sys.stderr, logger, logging.ERROR),
     )
 
     stdout_thread.start()
@@ -90,6 +117,8 @@ def execute_shell_streaming(
         process.kill()
         stdout_thread.join()
         stderr_thread.join()
+        if logger:
+            logger.error(f"Streaming command timed out: {command}")
         raise subprocess.TimeoutExpired(
             process.args,
             timeout,
@@ -112,29 +141,29 @@ def run_command(
     input_data: Optional[str] = None,
     stream: bool = False,
     timeout: Optional[float] = None,
+    logger: Optional[logging.Logger] = None,
+    log_level: int = logging.DEBUG,
 ) -> ShellResponse:
-    """Dispatcher function that decides the safest execution strategy.
-
-    Rules:
-    1. If `input_data` is provided, it forces the use of standard `execute_shell`.
-    2. If `stream=True` (and no input is provided), it uses `execute_shell_streaming`.
-    3. If neither is specific, defaults to standard `execute_shell`.
-    """
-    # Safety Check: Combining real-time streaming with manual stdin pushing
-    # without deadlocking is notoriously difficult in Python. If the user wants
-    # to send input, we prioritize input safety over streaming.
+    """Dispatcher function that decides the safest execution strategy."""
     if input_data is not None:
         if stream:
-            print(
-                "Warning: Real-time streaming is disabled when `input_data` is provided. "
-                "Falling back to standard execution.",
-                file=sys.stderr,
-            )
-        return execute_shell(command, input_data=input_data, timeout=timeout)
+            msg = "Warning: Real-time streaming is disabled when `input_data` is provided. Falling back to standard execution."
+            if logger:
+                logger.warning(msg)
+            else:
+                print(msg, file=sys.stderr)
 
-    # If no input is needed and streaming is requested, use the threaded version.
+        return execute_shell(
+            command,
+            input_data=input_data,
+            timeout=timeout,
+            logger=logger,
+            log_level=log_level,
+        )
+
     if stream:
-        return execute_shell_streaming(command, timeout=timeout)
+        return execute_shell_streaming(
+            command, timeout=timeout, logger=logger, log_level=log_level
+        )
 
-    # Default fallback
-    return execute_shell(command, timeout=timeout)
+    return execute_shell(command, timeout=timeout, logger=logger, log_level=log_level)

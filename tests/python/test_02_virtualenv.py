@@ -1,4 +1,5 @@
 import os
+from logging import Logger
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,7 @@ def test_virtualenv_integration(version):
 
     venv_dir = TEST_VENV_BASE / f"venv_{version.replace('.', '_')}"
 
-    venv_execs = create_virtualenv(base_exec, str(venv_dir))
+    venv_execs = create_virtualenv(base_exec, str(venv_dir), logger=Logger("rebel"))
 
     assert os.path.isabs(venv_execs.python), (
         f"Python path should be absolute: {venv_execs.python}"
@@ -74,4 +75,4 @@ def test_virtualenv_invalid_base_exec(tmp_path):
     venv_dir = tmp_path / "failed_venv"
 
     with pytest.raises(VirtualEnvCreationFailed):
-        create_virtualenv(fake_exec, str(venv_dir))
+        create_virtualenv(fake_exec, str(venv_dir), logger=Logger("rebel"))

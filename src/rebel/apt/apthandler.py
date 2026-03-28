@@ -1,4 +1,5 @@
 import re
+from logging import Logger
 from pathlib import Path
 from typing import List
 
@@ -16,11 +17,14 @@ class AptHandler:
 
     _PACKAGE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9\+\-\.]+$")
 
-    def __init__(self, use_sudo: bool = True):
+    def __init__(self, logger: Logger | None = None, use_sudo: bool = True):
         """Initializes the handler. Set use_sudo=False if running as root."""
         self.use_sudo = use_sudo
         self._packages: List[str] = []
         self._prefix = "sudo " if use_sudo else ""
+        self.logger = logger
+        if self.logger is None:
+            self.logger = Logger("rebel")
 
     def add_package(self, package_name: str) -> None:
         """Validates and adds a package name to the installation queue."""
@@ -33,8 +37,9 @@ class AptHandler:
 
     def update_index(self) -> ShellResponse:
         """Runs 'apt-get update' to refresh package repositories."""
+        self.logger.info("Updating apt cache...")
         command = f"{self._prefix}apt-get update -y"
-        resp = run_command(command, stream=True)
+        resp = run_command(command, stream=True, logger=self.logger)
 
         if resp.returncode != 0:
             raise AptError(f"Failed to update apt index: {resp.stderr}")
@@ -46,22 +51,26 @@ class AptHandler:
             return ShellResponse(
                 stdout="No apt packages to install.", stderr="", returncode=0
             )
+        self.logger.info("Installing packages:")
+        for pkg in self.packages:
+            self.logger.info(f"- {pkg}")
         args = " ".join(self._packages)
         command = f"{self._prefix}apt-get install -y {args}"
 
-        resp = run_command(command, stream=stream)
+        resp = run_command(command, stream=stream, logger=self.logger)
 
         if resp.returncode != 0:
             raise AptInstallationError(
                 f"APT installation failed with exit code {resp.returncode}.\n"
                 f"Output: {resp.stderr or resp.stdout}"
             )
+        self.logger.info("All packages installed.")
         return resp
 
     def is_installed(self, package_name: str) -> bool:
         """Checks if a specific package is already installed on the system."""
         command = f"dpkg-query -W -f='${{Status}}' {package_name}"
-        resp = run_command(command)
+        resp = run_command(command, logger=self.logger)
         return resp.returncode == 0 and "install ok installed" in resp.stdout
 
     def save_as_debs(self, output_dir: str | Path) -> ShellResponse:
@@ -81,17 +90,21 @@ class AptHandler:
 
         try:
             # Step 1: Remove redundant packages (e.g., if both parent and child are in queue)
-            minimal_parents = get_minimal_apt_packages(self._packages)
+            minimal_parents = get_minimal_apt_packages(
+                self._packages, logger=self.logger
+            )
 
             # Step 2: Get the absolute full list of every package needed for the tree
-            full_tree = get_recursive_dependencies(minimal_parents)
+            full_tree = get_recursive_dependencies(minimal_parents, logger=self.logger)
             pkg_args = " ".join(full_tree)
 
             # Step 3: Download debs to the target directory
             command = f"cd {out_path} && {self._prefix}apt-get download {pkg_args}"
 
-            print(f"Downloading {len(full_tree)} .deb files to {out_path}...")
-            resp = run_command(command, stream=True)
+            self.logger.info(
+                f"Downloading {len(full_tree)} .deb files to {out_path}..."
+            )
+            resp = run_command(command, stream=True, logger=self.logger)
 
             if resp.returncode != 0:
                 raise AptError(

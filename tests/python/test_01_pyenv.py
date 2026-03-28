@@ -1,5 +1,6 @@
 import os
 import subprocess
+from logging import Logger
 
 import pytest
 
@@ -19,7 +20,7 @@ def __correct_version(version: str, stdout: str):
 
 def test_pyenv_initialization():
     """Test that PyEnv initializes and finds the pre-installed LTS version."""
-    pyenv = PyEnv()
+    pyenv = PyEnv(logger=Logger("rebel"))
 
     # Verify it found the correct root
     assert pyenv.pyenv_root == "/root/.pyenv"
@@ -31,7 +32,7 @@ def test_pyenv_initialization():
 @pytest.mark.parametrize("new_version", test_versions)
 def test_install_new_version(new_version):
     """Test that pyenv can successfully download, compile, and execute various new versions."""
-    pyenv = PyEnv()
+    pyenv = PyEnv(logger=Logger("rebel"))
 
     execs = pyenv.install_python(new_version)
 
@@ -51,6 +52,6 @@ def test_install_new_version(new_version):
 
 def test_invalid_version():
     """Test that an invalid version raises the expected exception."""
-    pyenv = PyEnv()
+    pyenv = PyEnv(logger=Logger("rebel"))
     with pytest.raises(VersionNotFoundError):
         pyenv.install_python("99.99.99")

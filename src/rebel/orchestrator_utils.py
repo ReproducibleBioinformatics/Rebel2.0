@@ -1,4 +1,5 @@
 import sys
+from logging import Logger
 from typing import List
 
 from .apt import AptFileHandler, AptHandler
@@ -67,17 +68,17 @@ def select_best_package(packages: List[str], lib_name: str) -> str:
             score += 20
 
         scores[pkg] = score
-
     return max(scores, key=scores.get)
 
 
 def resolve_missing_libraries(
-    missing_libs: List[str], use_sudo: bool = False
+    missing_libs: List[str], logger: Logger, use_sudo: bool = False
 ) -> List[str]:
     """Find Debian packages providing specific shared libraries using apt-file.
 
     Args:
         missing_libs: A list of missing .so library filenames to resolve.
+        logger: Logger used to print debug infos.
         use_sudo: Whether to use sudo privileges for apt-file operations.
 
     Returns:
@@ -89,23 +90,23 @@ def resolve_missing_libraries(
     if not missing_libs:
         return []
 
-    print("Updating apt-file cache...")
+    logger.info("Updating apt-file cache...")
     apt_file = AptFileHandler(use_sudo=use_sudo)
     res = apt_file.update_cache()
     if res.returncode != 0:
-        print(f"Failed to update apt-file cache: {res.stderr}")
+        logger.error(f"Failed to update apt-file cache: {res.stderr}")
         sys.exit(1)
 
     resolved_packages = set()
     for lib in missing_libs:
-        print(f"Searching for package providing: {lib}")
+        logger.info(f"Searching for package providing: {lib}")
         found_pkgs = apt_file.search_library(lib, filter_arch=True)
         if found_pkgs:
             the_pkg = select_best_package(found_pkgs, lib)
             resolved_packages.add(the_pkg)
-            print(f" -> Found {the_pkg}")
+            logger.info(f" -> Found {the_pkg}")
         else:
-            print(f" -> WARNING: Could not resolve package for {lib}")
+            logger.warning(f" -> WARNING: Could not resolve package for {lib}")
 
     return sorted(list(resolved_packages))
 
@@ -114,6 +115,7 @@ def verify_installations(
     requested_apt: List[str],
     requested_pip: List[str],
     venv_python: PythonExecutable | None,
+    logger: Logger,
     use_sudo: bool = False,
 ) -> bool:
     """Verify that all requested APT and PIP packages are correctly installed.
@@ -122,21 +124,22 @@ def verify_installations(
         requested_apt: List of APT package names expected to be installed.
         requested_pip: List of PIP package names expected to be installed.
         venv_python: PythonExecutable for the target venv, or None if skipping PIP.
+        logger: Logger used to print debug infos.
         use_sudo: Whether to use sudo privileges for APT checks.
 
     Returns:
         True if all packages are verified, False if any are missing.
     """
     all_passed = True
-    print("\n--- Verifying Installations ---")
+    logger.info("\n--- Verifying Installations ---")
     apt_handler = AptHandler(use_sudo=use_sudo)
 
     # 1. Verify APT Packages
     for pkg in requested_apt:
         if apt_handler.is_installed(pkg):
-            print(f"[OK] APT: {pkg}")
+            logger.info(f"[OK] APT: {pkg}")
         else:
-            print(f"[FAIL] APT: {pkg} is missing!")
+            logger.error(f"[FAIL] APT: {pkg} is missing!")
             all_passed = False
 
     # 2. Verify PIP Packages
@@ -150,9 +153,9 @@ def verify_installations(
         # Note: run_command would need to be imported or defined in this scope
         res = run_command(f"{venv_python.pip} show {pkg}")
         if res.returncode == 0:
-            print(f"[OK] PIP: {pkg}")
+            logger.info(f"[OK] PIP: {pkg}")
         else:
-            print(f"[FAIL] PIP: {pkg} is missing!")
+            logger.error(f"[FAIL] PIP: {pkg} is missing!")
             all_passed = False
 
     return all_passed

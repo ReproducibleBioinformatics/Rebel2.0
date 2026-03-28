@@ -1,5 +1,6 @@
 import os
 import re
+from logging import Logger
 from pathlib import Path
 
 from ..tools.execute_shell import ShellResponse, run_command
@@ -19,8 +20,11 @@ class PipHandler:
         r"^[a-zA-Z0-9_\-\.]+(?:\s*(?:==|>=|<=|>|<|~=|!=)\s*[a-zA-Z0-9_\-\.\*]+)?$"
     )
 
-    def __init__(self, executable: PythonExecutable):
+    def __init__(self, executable: PythonExecutable, logger: Logger | None = None):
         """Initializes the handler with the target Python executable environment."""
+        self.logger = logger
+        if self.logger is None:
+            self.logger = Logger("rebel")
         self.executable = executable
         self._packages: list[str] = []
 
@@ -53,17 +57,19 @@ class PipHandler:
             return ShellResponse(
                 stdout="No packages to check.", stderr="", returncode=0
             )
+        self.logger.info("Performing pip dry run.")
 
         args = " ".join(self._packages)
         command = f"{self.executable.pip} install --dry-run {args}"
 
-        resp = run_command(command)
+        resp = run_command(command, logger=self.logger)
 
         if resp.returncode != 0:
             raise PipDryRunError(
                 f"Dependency resolution failed with exit code {resp.returncode}.\n"
                 f"Output: {resp.stderr or resp.stdout}"
             )
+        self.logger.info("Dry Run Successfull.")
         return resp
 
     def install_all(self, stream: bool = True) -> ShellResponse:
@@ -72,17 +78,19 @@ class PipHandler:
             return ShellResponse(
                 stdout="No packages to install.", stderr="", returncode=0
             )
+        self.logger.info("Installing all pip packages...")
 
         args = " ".join(self._packages)
         command = f"{self.executable.pip} install {args}"
 
-        resp = run_command(command, stream=stream)  #
+        resp = run_command(command, stream=stream, logger=self.logger)  #
 
         if resp.returncode != 0:  #
             raise PipInstallationError(
                 f"Installation failed with exit code {resp.returncode}.\n"
                 f"Output: {resp.stderr or resp.stdout}"
             )
+        self.logger.info("All python packages installed.")
         return resp
 
     def get_dist_packages(self) -> Path:
@@ -101,7 +109,8 @@ class PipHandler:
                       is unresponsive.
         """
         resp = run_command(
-            f"{self.executable.python} -c \"import sysconfig; print(sysconfig.get_path('platlib'))\""
+            f"{self.executable.python} -c \"import sysconfig; print(sysconfig.get_path('platlib'))\"",
+            logger=self.logger,
         )
 
         if resp.returncode != 0:
@@ -136,7 +145,7 @@ class PipHandler:
         package_args = " ".join(self._packages)
         command = f"{self.executable.pip} wheel --wheel-dir={out_path} {package_args}"
 
-        resp = run_command(command)
+        resp = run_command(command, logger=self.logger)
 
         if resp.returncode != 0:
             raise PipError(
