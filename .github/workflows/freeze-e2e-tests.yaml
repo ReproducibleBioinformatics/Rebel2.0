@@ -1,0 +1,90 @@
+name: Verify Rebel Freeze Workflow
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  test-freeze:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.8.0", "3.12.13", "3.14.3t"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create builds directory and config.json
+        run: |
+          mkdir -p builds
+          
+          # We added "curl" to the apt list so the .deb verification has something to find.
+          cat <<EOF > builds/config.json
+          {
+              "python_version": "${{ matrix.python-version }}",
+              "python": [
+                  "shap",
+                  "scikit-learn",
+                  "matplotlib",
+                  "pandas",
+                  "numpy"
+              ],
+              "apt": [
+                  "curl"
+              ]
+          }
+          EOF
+          
+          echo "Generated config.json:"
+          cat builds/config.json
+
+      - name: Build and Run Freeze via Makefile
+        run: |
+          make run-freeze
+
+      - name: Verify generated bundle contents
+        run: |
+          BUNDLE_FILE="builds/bundle.tar.gz"
+          
+          if [ ! -f "$BUNDLE_FILE" ]; then
+            echo "❌ Error: Bundle not found at $BUNDLE_FILE!"
+            exit 1
+          fi
+          
+          echo "📦 Inspecting bundle contents..."
+          tar -tf "$BUNDLE_FILE" > bundle_contents.txt
+          
+          # 1. Verify that Python wheels were generated
+          if ! grep -q "wheels/.*\.whl" bundle_contents.txt; then
+            echo "❌ Error: No Python wheels (.whl) found in the bundle!"
+            cat bundle_contents.txt
+            exit 1
+          else
+            echo "✅ Python wheels verified."
+          fi
+
+          # 2. Verify that the pyenv directory was included
+          if ! grep -q "pyenv/" bundle_contents.txt; then
+            echo "❌ Error: 'pyenv/' directory not found in the bundle!"
+            cat bundle_contents.txt
+            exit 1
+          else
+            echo "✅ PyEnv directory verified."
+          fi
+          
+          # 3. Verify that APT .deb files were generated
+          if ! grep -q "debs/.*\.deb" bundle_contents.txt; then
+            echo "❌ Error: No APT packages (.deb) found in the bundle!"
+            cat bundle_contents.txt
+            exit 1
+          else
+            echo "✅ APT .deb packages verified."
+          fi
+
+          echo "🎉 Bundle content verification passed! Printing full archive contents below:"
+          cat bundle_contents.txt

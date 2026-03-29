@@ -144,7 +144,10 @@ def main():
 
     RebelLogger.standard.info("Verifying Installations")
     all_passed = verify_installations(
-        config.apt, config.python, python_metadata.get("exec")
+        config.apt,
+        config.python,
+        python_metadata.get("exec"),
+        logger=RebelLogger.standard,
     )
 
     if not all_passed:
