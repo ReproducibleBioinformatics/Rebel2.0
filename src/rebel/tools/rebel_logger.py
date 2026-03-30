@@ -94,18 +94,21 @@ class CustomLogger:
     """A collection of custom loggers for different system components.
 
     Attributes:
-        standard (logging.Logger): Logger for general 'rebel' logic.
+        freeze (logging.Logger): Logger for general 'rebel-freeze' logic.
         python (logging.Logger): Logger for Python-specific operations.
         apt (logging.Logger): Logger for package management operations.
+        bootstrap (logging.Logger): Logger for general 'rebel-bootstrap' logic.
     """
 
-    standard: logging.Logger
+    freeze: logging.Logger
     python: logging.Logger
     apt: logging.Logger
+    bootstrap: logging.Logger
 
 
 RebelLogger = CustomLogger(
-    standard=get_custom_logger("rebel", (28, 96, 230)),
+    freeze=get_custom_logger("rebel-freeze", (28, 96, 230)),
     python=get_custom_logger("python", (247, 201, 62)),
     apt=get_custom_logger("apt", (214, 70, 79)),
+    bootstrap=get_custom_logger("rebel-bootstrap", (91, 57, 123)),
 )

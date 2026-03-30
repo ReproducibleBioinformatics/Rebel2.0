@@ -218,3 +218,5 @@ __marimo__/
 
 builds/*
 !builds/.gitkeep
+
+*.tar.gz

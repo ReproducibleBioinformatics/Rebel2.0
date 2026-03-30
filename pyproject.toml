@@ -25,6 +25,7 @@ test = [
 
 [project.scripts]
 rebel-freeze = "rebel.freeze:main"
+rebel-bootstrap = "rebel.bootstrap:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

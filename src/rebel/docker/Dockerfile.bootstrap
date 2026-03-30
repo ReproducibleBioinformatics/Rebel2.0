@@ -1,0 +1,54 @@
+# ==============================================================================
+# STAGE 1: BUILDER
+# ==============================================================================
+FROM rebel-base:latest AS builder
+
+ENV PYENV_ROOT="/opt/pyenv"
+ENV PATH="$PYENV_ROOT/shims:$PYENV_ROOT/bin:$PATH"
+
+ARG BUNDLE_PATH="bundle.tar.gz"
+
+RUN --mount=type=bind,source=${BUNDLE_PATH},target=/tmp/bundle.tar.gz \
+    echo "Extracting bundle..." && \
+    mkdir -p /bundle && \
+    tar -xzf /tmp/bundle.tar.gz -C /bundle && \
+    \
+    echo "Restoring PyEnv..." && \
+    if [ -d "/bundle/pyenv" ]; then \
+        cp -a /bundle/pyenv $PYENV_ROOT && \
+        chmod -R +x $PYENV_ROOT/bin $PYENV_ROOT/shims && \
+        pyenv rehash && \
+        PYTHON_VER=$(ls $PYENV_ROOT/versions | head -n 1) && \
+        if [ -n "$PYTHON_VER" ]; then pyenv global $PYTHON_VER; fi; \
+    fi && \
+    \
+    echo "Installing Python Wheels..." && \
+    if [ -d "/bundle/wheels" ] && [ "$(ls -A /bundle/wheels)" ]; then \
+        pip install --no-index --find-links=/bundle/wheels /bundle/wheels/*.whl; \
+    fi
+
+
+# ==============================================================================
+# STAGE 2: FINAL
+# ==============================================================================
+FROM rebel-base:latest AS final
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYENV_ROOT="/opt/pyenv"
+ENV PATH="$PYENV_ROOT/shims:$PYENV_ROOT/bin:$PATH"
+
+# 2. Install APT packages via a temporary bind mount from the builder
+#    This keeps the .deb files entirely out of the final image layers.
+RUN --mount=type=bind,from=builder,source=/bundle/debs,target=/tmp/debs \
+    echo "Installing APT packages..." && \
+    if [ -d "/tmp/debs" ] && [ "$(ls -A /tmp/debs)" ]; then \
+        apt-get install -y --no-install-recommends /tmp/debs/*.deb; \
+    else \
+        echo "No APT packages to install."; \
+    fi
+
+# 3. Copy ONLY the fully built PyEnv environment from the builder
+COPY --from=builder /opt/pyenv /opt/pyenv
+
+WORKDIR /app
+CMD ["python3", "--version"]

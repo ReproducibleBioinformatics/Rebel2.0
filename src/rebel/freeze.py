@@ -96,19 +96,19 @@ def install_apt(config: RebelConfig, logger: Logger):
 
 def main():
     """Loads config and orchestrates the full Python and APT installation flow with verbose logging."""
-    RebelLogger.standard.info("Initializing Environment")
+    RebelLogger.freeze.info("Initializing Environment")
     for folder in [APP_FOLDER, OUTPUT_FOLDER, BUNDLE_FOLDER]:
         if not folder.exists():
             folder.mkdir(parents=True, exist_ok=True)
-            RebelLogger.standard.info(f"Created directory: {folder}")
+            RebelLogger.freeze.info(f"Created directory: {folder}")
         else:
-            RebelLogger.standard.info(f"Directory already exists: {folder}")
+            RebelLogger.freeze.info(f"Directory already exists: {folder}")
 
     if not CONFIG_PATH.is_file():
-        RebelLogger.standard.error(f"Configuration file not found at {CONFIG_PATH}")
+        RebelLogger.freeze.error(f"Configuration file not found at {CONFIG_PATH}")
         raise SystemExit(1)
 
-    RebelLogger.standard.info(f"Loading Configuration from {CONFIG_PATH}")
+    RebelLogger.freeze.info(f"Loading Configuration from {CONFIG_PATH}")
     config = load_config(CONFIG_PATH)
 
     python_metadata = {}
@@ -120,11 +120,11 @@ def main():
 
         missing_libs = python_metadata.get("missing_c_libraries", [])
         if missing_libs:
-            RebelLogger.standard.info(
+            RebelLogger.freeze.info(
                 f"Found {len(missing_libs)} missing C libraries. Resolving dependencies..."
             )
             for missing_lib in missing_libs:
-                RebelLogger.standard.info(f"    - {missing_lib}")
+                RebelLogger.freeze.info(f"    - {missing_lib}")
             resolved_apt = resolve_missing_libraries(
                 missing_libs, logger=RebelLogger.apt
             )
@@ -133,31 +133,31 @@ def main():
             for pkg in resolved_apt:
                 RebelLogger.apt.info(f"    - {pkg}")
     else:
-        RebelLogger.standard.info(
+        RebelLogger.freeze.info(
             "No Python configuration detected. Skipping Python setup."
         )
 
-    RebelLogger.standard.info("Executing APT Installation Pipeline")
-    RebelLogger.standard.info(f"Queueing {len(config.apt)} system packages...")
+    RebelLogger.freeze.info("Executing APT Installation Pipeline")
+    RebelLogger.freeze.info(f"Queueing {len(config.apt)} system packages...")
     apt_handler = install_apt(config, logger=RebelLogger.apt)
     RebelLogger.apt.info("APT packages processed.")
 
-    RebelLogger.standard.info("Verifying Installations")
+    RebelLogger.freeze.info("Verifying Installations")
     all_passed = verify_installations(
         config.apt,
         config.python,
         python_metadata.get("exec"),
-        logger=RebelLogger.standard,
+        logger=RebelLogger.freeze,
     )
 
     if not all_passed:
-        RebelLogger.standard.error(
+        RebelLogger.freeze.error(
             "\nCRITICAL FAILURE: Not all packages were installed correctly. !!!"
         )
         sys.exit(1)
-    RebelLogger.standard.info("All sanity checks passed.")
+    RebelLogger.freeze.info("All sanity checks passed.")
 
-    RebelLogger.standard.info("Packaging and Bundling")
+    RebelLogger.freeze.info("Packaging and Bundling")
     deb_path = OUTPUT_FOLDER / "debs"
     wheels_path = OUTPUT_FOLDER / "wheels"
     pyenv_path = OUTPUT_FOLDER / "pyenv"
@@ -173,12 +173,12 @@ def main():
         RebelLogger.python.info("Archiving PyEnv root...")
         shutil.copytree(python_metadata["pyenv_root"], pyenv_path, dirs_exist_ok=True)
 
-    RebelLogger.standard.info("Creating final compressed bundle...")
+    RebelLogger.freeze.info("Creating final compressed bundle...")
     bundle_name = BUNDLE_FOLDER / "bundle"
     shutil.make_archive(str(bundle_name), "gztar", OUTPUT_FOLDER)
 
-    RebelLogger.standard.info("Pipeline completed successfully!")
-    RebelLogger.standard.info(f"Bundle location: {bundle_name}.tar.gz")
+    RebelLogger.freeze.info("Pipeline completed successfully!")
+    RebelLogger.freeze.info(f"Bundle location: {bundle_name}.tar.gz")
 
 
 if __name__ == "__main__":
