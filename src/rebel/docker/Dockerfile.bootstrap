@@ -19,7 +19,11 @@ RUN --mount=type=bind,source=${BUNDLE_PATH},target=/tmp/bundle.tar.gz \
         chmod -R +x $PYENV_ROOT/bin $PYENV_ROOT/shims && \
         pyenv rehash && \
         PYTHON_VER=$(ls $PYENV_ROOT/versions | head -n 1) && \
-        if [ -n "$PYTHON_VER" ]; then pyenv global $PYTHON_VER; fi; \
+        if [ -n "$PYTHON_VER" ]; then \
+            pyenv global $PYTHON_VER && \
+            # ---> Create a stable symlink to the dynamic version directory <---
+            ln -sfn $PYENV_ROOT/versions/$PYTHON_VER $PYENV_ROOT/versions/active; \
+        fi; \
     fi && \
     \
     echo "Installing Python Wheels..." && \
@@ -35,7 +39,10 @@ FROM rebel-base:latest AS final
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYENV_ROOT="/opt/pyenv"
-ENV PATH="$PYENV_ROOT/shims:$PYENV_ROOT/bin:$PATH"
+
+# ---> Bypass shims and point directly to the symlink's bin and lib directories <---
+ENV PATH="$PYENV_ROOT/versions/active/bin:$PATH"
+ENV LD_LIBRARY_PATH="$PYENV_ROOT/versions/active/lib"
 
 # 2. Install APT packages via a temporary bind mount from the builder
 #    This keeps the .deb files entirely out of the final image layers.
@@ -48,7 +55,10 @@ RUN --mount=type=bind,from=builder,source=/bundle/debs,target=/tmp/debs \
     fi
 
 # 3. Copy ONLY the fully built PyEnv environment from the builder
+#    (Docker COPY automatically preserves symlinks)
 COPY --from=builder /opt/pyenv /opt/pyenv
 
+# Since PATH is updated, this will execute using the direct binary in the active version
+RUN python3 -m pip install --upgrade --force-reinstall pip
+
 WORKDIR /app
-CMD ["python3", "--version"]

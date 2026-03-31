@@ -1,17 +1,24 @@
 PYTHON := python
 VENV := venv
+BOOTSTRAPVENV := bootstrap-venv
 BIN := $(VENV)/bin
+BOOTSTRAP_BIN := $(BOOTSTRAPVENV)/bin
 
 PYTHON_TEST_VERSIONS ?= 3.12.13
 
-.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt run-test-python run-test-apt integration-test-python integration-test-apt clean build-freeze run-freeze
+.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt \
+        run-test-python run-test-apt integration-test-python integration-test-apt \
+        clean build-freeze run-freeze build-bootstrap-venv
 
 $(VENV):
 	$(PYTHON) -m venv $(VENV)
 	$(BIN)/pip install --upgrade pip
 
+$(BOOTSTRAPVENV):
+	$(PYTHON) -m venv $(BOOTSTRAPVENV)
+	$(BOOTSTRAP_BIN)/pip install --upgrade pip
+
 setup-env: $(VENV)
-	$(BIN)/pip install --upgrade pip    
 	$(BIN)/pip install ruff==0.15.4
 
 lint: setup-env
@@ -33,6 +40,9 @@ build-test-apt: build-base
 
 build-freeze: build-base
 	docker build -t rebel-freeze -f src/rebel/docker/Dockerfile.freeze .
+
+build-bootstrap-venv: $(BOOTSTRAPVENV)
+	$(BOOTSTRAP_BIN)/pip install -e .
 
 run-test-python:
 	docker run --rm -e PYTHON_TEST_VERSIONS=$(PYTHON_TEST_VERSIONS) rebel-test-python

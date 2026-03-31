@@ -19,36 +19,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python for the Rebel tool
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12" 
-
-      - name: Install Rebel
-        run: |
-          python -m pip install --upgrade pip
-          pip install .
-
-      - name: Install pyenv and build dependencies
-        run: |
-          # Install dependencies required by pyenv to compile Python
-          sudo apt-get update
-          sudo apt-get install -y make build-essential libssl-dev zlib1g-dev \
-            libbz2-dev libreadline-dev libsqlite3-dev wget curl llvm apt-file \
-            libncursesw5-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev
-          
-          # Install pyenv
-          curl https://pyenv.run | bash
-          
-          # Add pyenv to GitHub Actions environment paths for subsequent steps
-          echo "PYENV_ROOT=$HOME/.pyenv" >> $GITHUB_ENV
-          echo "$HOME/.pyenv/bin" >> $GITHUB_PATH
 
       - name: Create directories and config.json
         run: |
           mkdir -p builds
           
-          # We added "curl" to the apt list so the .deb verification has something to find.
+          # Generate the config that the Docker container will consume
           cat <<EOF > builds/config.json
           {
               "python_version": "${{ matrix.python-version }}",
@@ -64,13 +44,9 @@ jobs:
           echo "Generated config.json:"
           cat builds/config.json
 
-      - name: Run Rebel Freeze
-        env:
-          LTS_PYTHON_VERSION: "3.12.13"
+      - name: Run Rebel Freeze (Dockerized)
         run: |
-          # Initialize pyenv for this specific step
-          eval "$(pyenv init -)"
-          rebel-freeze --config builds/config.json --bundle-folder builds
+          make run-freeze
 
       - name: Verify generated bundle contents
         run: |
@@ -87,39 +63,36 @@ jobs:
           # 1. Verify that Python wheels were generated
           if ! grep -q "wheels/.*\.whl" bundle_contents.txt; then
             echo "❌ Error: No Python wheels (.whl) found in the bundle!"
-            cat bundle_contents.txt
             exit 1
-          else
-            echo "✅ Python wheels verified."
           fi
 
           # 2. Verify that the pyenv directory was included
           if ! grep -q "pyenv/" bundle_contents.txt; then
             echo "❌ Error: 'pyenv/' directory not found in the bundle!"
-            cat bundle_contents.txt
             exit 1
-          else
-            echo "✅ PyEnv directory verified."
           fi
           
           # 3. Verify that APT .deb files were generated
           if ! grep -q "debs/.*\.deb" bundle_contents.txt; then
             echo "❌ Error: No APT packages (.deb) found in the bundle!"
-            cat bundle_contents.txt
             exit 1
-          else
-            echo "✅ APT .deb packages verified."
           fi
 
           echo "🎉 Bundle content verification passed!"
-
+      
+      - name: Install Rebel (for Bootstrap)
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+    
       - name: Run Rebel Bootstrap
         run: |
           echo "🚀 Running rebel-bootstrap..."
           rebel-bootstrap \
             --bundle builds/bundle.tar.gz \
             --image-name e2e-rebel-service \
-            --version ${{ matrix.python-version }}
+            --version ${{ matrix.python-version }} \
+            --dockerfile src/rebel/docker/Dockerfile.bootstrap
 
       - name: Verify generated Docker Image Archive
         run: |
@@ -155,6 +128,21 @@ jobs:
           
           echo "✅ Data downloaded successfully:"
           ls -la tests/e2e/data
+
+      - name: Locate libpython inside Docker
+        run: |
+          IMAGE_TAG="e2e-rebel-service:${{ matrix.python-version }}"
+          echo "🔍 Searching for libpython3*.so* inside $IMAGE_TAG..."
+          
+          # We run a temporary container to find the file path
+          # Using 'sh -c' to allow wildcard expansion inside the container
+          LIB_PATH=$(docker run --rm $IMAGE_TAG sh -c "find /opt -name 'libpython3*.so*' 2>/dev/null | head -n 1")
+          
+          if [ -z "$LIB_PATH" ]; then
+            echo "⚠️ Warning: libpython shared object not found. Your Python might be built without --enable-shared."
+          else
+            echo "✅ Found libpython at: $LIB_PATH"
+          fi
 
       - name: Run test_scanpy.py inside Docker
         run: |
