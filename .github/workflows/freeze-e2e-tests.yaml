@@ -13,13 +13,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.8.0", "3.12.13", "3.14.3t"]
+        python-version: ["3.8.0", "3.12.13", "3.14.3"]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create builds directory and config.json
+      - name: Set up Python for the Rebel tool
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" 
+
+      - name: Install Rebel
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      - name: Create directories and config.json
         run: |
           mkdir -p builds
           
@@ -28,14 +38,10 @@ jobs:
           {
               "python_version": "${{ matrix.python-version }}",
               "python": [
-                  "shap",
-                  "scikit-learn",
-                  "matplotlib",
-                  "pandas",
-                  "numpy"
+                "scanpy"
               ],
-              "apt": [
-                  "curl"
+              "apt": [ 
+                "curl"
               ]
           }
           EOF
@@ -43,9 +49,11 @@ jobs:
           echo "Generated config.json:"
           cat builds/config.json
 
-      - name: Build and Run Freeze via Makefile
+      - name: Run Rebel Freeze
+        env:
+          LTS_PYTHON_VERSION: "3.12.13"
         run: |
-          make run-freeze
+          rebel-freeze --config builds/config.json --bundle-folder builds
 
       - name: Verify generated bundle contents
         run: |

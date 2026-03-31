@@ -1,5 +1,7 @@
+import argparse
 import shutil
 import sys
+import tempfile
 from logging import Logger
 from pathlib import Path
 
@@ -18,12 +20,7 @@ from .tools import (
 
 load_dotenv()
 
-LTS_PYTHON_VERSION = get_env_parameter("LTS_PYTHON_VERSION")
-
-APP_FOLDER = Path(get_env_parameter("APP_FOLDER"))
-CONFIG_PATH = Path(get_env_parameter("CONFIG_PATH"))
-OUTPUT_FOLDER = APP_FOLDER / "output"
-BUNDLE_FOLDER = Path(get_env_parameter("BUNDLE_FOLDER"))
+LTS_PYTHON_VERSION = get_env_parameter("LTS_PYTHON_VERSION", default="3.12.13")
 
 
 def install_python(config: RebelConfig, base_path: Path, logger: Logger):
@@ -32,31 +29,25 @@ def install_python(config: RebelConfig, base_path: Path, logger: Logger):
         config.python_version = LTS_PYTHON_VERSION
     logger.info("Setting Up Python Dependencies...")
 
-    # 1. install required python version
     pyenv = PyEnv(logger=logger)
     tmp_exec = pyenv.install_python(config.python_version)
 
     if len(config.python) == 0:
         return [], tmp_exec
 
-    # 2. create a virtual environment
     python_exec = create_virtualenv(tmp_exec, base_path / "venv", logger=logger)
 
-    # 3. Perform a dry run to check that the packages are installable
     pip_handler = PipHandler(python_exec)
     for pkg in config.python:
         pip_handler.add_package(pkg)
+
     logger.info("Checking packages:")
     for pkg in pip_handler.packages:
         logger.info(f"- {pkg}")
 
     pip_handler.check_resolvable()
-
-    # 4. Installs all pip packages
     pip_handler.install_all()
 
-    # 5. find all compiled C-binaries installed in the virtualenv
-    #   and use them to find which C libraries are missing
     missing_c_libraries = check_binaries_for_missing_deps(
         pip_handler.get_dist_packages()
     )
@@ -80,14 +71,11 @@ def install_apt(config: RebelConfig, logger: Logger):
         return AptHandler(use_sudo=False)
     logger.info("Setting Up APT Packages...")
 
-    # 1. Get the minimal APT Package List
     config.apt = get_minimal_apt_packages(config.apt, logger=logger)
 
-    # 2. Ensure Apt index is updated
     apt_handler = AptHandler(use_sudo=False, logger=logger)
     apt_handler.update_index()
 
-    # 3. Install Apt Packages
     for pkg in config.apt:
         apt_handler.add_package(pkg)
     apt_handler.install_all(stream=True)
@@ -95,90 +83,99 @@ def install_apt(config: RebelConfig, logger: Logger):
 
 
 def main():
-    """Loads config and orchestrates the full Python and APT installation flow with verbose logging."""
-    RebelLogger.freeze.info("Initializing Environment")
-    for folder in [APP_FOLDER, OUTPUT_FOLDER, BUNDLE_FOLDER]:
-        if not folder.exists():
-            folder.mkdir(parents=True, exist_ok=True)
-            RebelLogger.freeze.info(f"Created directory: {folder}")
-        else:
-            RebelLogger.freeze.info(f"Directory already exists: {folder}")
+    """Loads config and orchestrates the full Python and APT installation flow."""
+    parser = argparse.ArgumentParser(description="Rebel Environment Orchestrator")
 
-    if not CONFIG_PATH.is_file():
-        RebelLogger.freeze.error(f"Configuration file not found at {CONFIG_PATH}")
-        raise SystemExit(1)
-
-    RebelLogger.freeze.info(f"Loading Configuration from {CONFIG_PATH}")
-    config = load_config(CONFIG_PATH)
-
-    python_metadata = {}
-    if (config.python_version is not None) or (len(config.python) > 0):
-        RebelLogger.python.info(
-            f"Setting up Python Environment (Version: {config.python_version or 'LTS'})"
-        )
-        python_metadata = install_python(config, APP_FOLDER, logger=RebelLogger.python)
-
-        missing_libs = python_metadata.get("missing_c_libraries", [])
-        if missing_libs:
-            RebelLogger.freeze.info(
-                f"Found {len(missing_libs)} missing C libraries. Resolving dependencies..."
-            )
-            for missing_lib in missing_libs:
-                RebelLogger.freeze.info(f"    - {missing_lib}")
-            resolved_apt = resolve_missing_libraries(
-                missing_libs, logger=RebelLogger.apt
-            )
-            config.apt += resolved_apt
-            RebelLogger.apt.info(f"Added {len(resolved_apt)} packages to APT queue.")
-            for pkg in resolved_apt:
-                RebelLogger.apt.info(f"    - {pkg}")
-    else:
-        RebelLogger.freeze.info(
-            "No Python configuration detected. Skipping Python setup."
-        )
-
-    RebelLogger.freeze.info("Executing APT Installation Pipeline")
-    RebelLogger.freeze.info(f"Queueing {len(config.apt)} system packages...")
-    apt_handler = install_apt(config, logger=RebelLogger.apt)
-    RebelLogger.apt.info("APT packages processed.")
-
-    RebelLogger.freeze.info("Verifying Installations")
-    all_passed = verify_installations(
-        config.apt,
-        config.python,
-        python_metadata.get("exec"),
-        logger=RebelLogger.freeze,
+    parser.add_argument(
+        "--config", type=Path, required=True, help="Path to the config file"
+    )
+    parser.add_argument(
+        "--bundle-folder",
+        type=Path,
+        default=Path("."),
+        help="Target folder for the final bundle",
     )
 
-    if not all_passed:
-        RebelLogger.freeze.error(
-            "\nCRITICAL FAILURE: Not all packages were installed correctly. !!!"
+    args = parser.parse_args()
+
+    with tempfile.TemporaryDirectory() as temp_app_dir:
+        app_folder = Path(temp_app_dir)
+
+        output_folder = app_folder / "output"
+        bundle_folder = args.bundle_folder
+
+        RebelLogger.freeze.info("Initializing Environment")
+        for folder in [output_folder, bundle_folder]:
+            if not folder.exists():
+                folder.mkdir(parents=True, exist_ok=True)
+                RebelLogger.freeze.info(f"Created directory: {folder}")
+
+        if not args.config.is_file():
+            RebelLogger.freeze.error(f"Configuration file not found at {args.config}")
+            raise SystemExit(1)
+
+        RebelLogger.freeze.info(f"Loading Configuration from {args.config}")
+        config = load_config(args.config)
+
+        python_metadata = {}
+        if (config.python_version is not None) or (len(config.python) > 0):
+            RebelLogger.python.info(
+                f"Setting up Python Environment (Version: {config.python_version or 'LTS'})"
+            )
+            python_metadata = install_python(
+                config, app_folder, logger=RebelLogger.python
+            )
+
+            missing_libs = python_metadata.get("missing_c_libraries", [])
+            if missing_libs:
+                RebelLogger.freeze.info(
+                    f"Found {len(missing_libs)} missing C libraries. Resolving..."
+                )
+                resolved_apt = resolve_missing_libraries(
+                    missing_libs, logger=RebelLogger.apt
+                )
+                config.apt += resolved_apt
+        else:
+            RebelLogger.freeze.info(
+                "No Python configuration detected. Skipping Python setup."
+            )
+
+        RebelLogger.freeze.info("Executing APT Installation Pipeline")
+        apt_handler = install_apt(config, logger=RebelLogger.apt)
+
+        RebelLogger.freeze.info("Verifying Installations")
+        all_passed = verify_installations(
+            config.apt,
+            config.python,
+            python_metadata.get("exec"),
+            logger=RebelLogger.freeze,
         )
-        sys.exit(1)
-    RebelLogger.freeze.info("All sanity checks passed.")
 
-    RebelLogger.freeze.info("Packaging and Bundling")
-    deb_path = OUTPUT_FOLDER / "debs"
-    wheels_path = OUTPUT_FOLDER / "wheels"
-    pyenv_path = OUTPUT_FOLDER / "pyenv"
+        if not all_passed:
+            RebelLogger.freeze.error("\nCRITICAL FAILURE: Sanity checks failed.")
+            sys.exit(1)
 
-    RebelLogger.apt.info("Saving APT packages as .deb files...")
-    apt_handler.save_as_debs(deb_path)
+        RebelLogger.freeze.info("Packaging and Bundling")
+        deb_path = output_folder / "debs"
+        wheels_path = output_folder / "wheels"
+        pyenv_path = output_folder / "pyenv"
 
-    pip_handler = python_metadata.get("handler")
-    if pip_handler is not None:
-        RebelLogger.python.info("Exporting Python wheels...")
-        pip_handler.save_as_wheels(wheels_path)
+        apt_handler.save_as_debs(deb_path)
 
-        RebelLogger.python.info("Archiving PyEnv root...")
-        shutil.copytree(python_metadata["pyenv_root"], pyenv_path, dirs_exist_ok=True)
+        pip_handler = python_metadata.get("handler")
+        if pip_handler is not None:
+            pip_handler.save_as_wheels(wheels_path)
+            shutil.copytree(
+                python_metadata["pyenv_root"], pyenv_path, dirs_exist_ok=True
+            )
 
-    RebelLogger.freeze.info("Creating final compressed bundle...")
-    bundle_name = BUNDLE_FOLDER / "bundle"
-    shutil.make_archive(str(bundle_name), "gztar", OUTPUT_FOLDER)
+        RebelLogger.freeze.info("Creating final compressed bundle...")
+        bundle_name = bundle_folder / "bundle"
+        # We archive the output_folder inside the temp directory
+        shutil.make_archive(str(bundle_name), "gztar", output_folder)
 
-    RebelLogger.freeze.info("Pipeline completed successfully!")
-    RebelLogger.freeze.info(f"Bundle location: {bundle_name}.tar.gz")
+        RebelLogger.freeze.info("Pipeline completed successfully!")
+        RebelLogger.freeze.info(f"Bundle location: {bundle_name}.tar.gz")
 
 
 if __name__ == "__main__":

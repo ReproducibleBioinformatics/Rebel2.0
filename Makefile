@@ -4,7 +4,7 @@ BIN := $(VENV)/bin
 
 PYTHON_TEST_VERSIONS ?= 3.12.13
 
-.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt run-test-python run-test-apt integration-test-python integration-test-apt clean build-freeze
+.PHONY: setup-env lint lint-check build-base build-test-python build-test-apt run-test-python run-test-apt integration-test-python integration-test-apt clean build-freeze run-freeze
 
 $(VENV):
 	$(PYTHON) -m venv $(VENV)
@@ -46,7 +46,6 @@ run-freeze: build-freeze
 		-v $(shell pwd)/builds:/bundle \
 		rebel-freeze
 
-# Retain your original targets for local development convenience
 integration-test-python: build-test-python run-test-python
 integration-test-apt: build-test-apt run-test-apt
 
