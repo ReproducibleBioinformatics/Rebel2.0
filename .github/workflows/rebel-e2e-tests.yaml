@@ -1,0 +1,183 @@
+name: Verify Rebel E2E (Freeze & Bootstrap)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  test-freeze-and-bootstrap:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.8.0", "3.12.13", "3.14.3"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" 
+
+      - name: Create directories and config.json
+        run: |
+          mkdir -p builds
+          
+          # Generate the config that the Docker container will consume
+          cat <<EOF > builds/config.json
+          {
+              "python_version": "${{ matrix.python-version }}",
+              "python": [
+                "scanpy"
+              ],
+              "apt": [ 
+                "curl"
+              ]
+          }
+          EOF
+          
+          echo "Generated config.json:"
+          cat builds/config.json
+
+      - name: Run Rebel Freeze (Dockerized)
+        run: |
+          make run-freeze
+
+      - name: Verify generated bundle contents
+        run: |
+          BUNDLE_FILE="builds/bundle.tar.gz"
+          
+          if [ ! -f "$BUNDLE_FILE" ]; then
+            echo "❌ Error: Bundle not found at $BUNDLE_FILE!"
+            exit 1
+          fi
+          
+          echo "📦 Inspecting bundle contents..."
+          tar -tf "$BUNDLE_FILE" > bundle_contents.txt
+          
+          # 1. Verify that Python wheels were generated
+          if ! grep -q "wheels/.*\.whl" bundle_contents.txt; then
+            echo "❌ Error: No Python wheels (.whl) found in the bundle!"
+            exit 1
+          fi
+
+          # 2. Verify that the pyenv directory was included
+          if ! grep -q "pyenv/" bundle_contents.txt; then
+            echo "❌ Error: 'pyenv/' directory not found in the bundle!"
+            exit 1
+          fi
+          
+          # 3. Verify that APT .deb files were generated
+          if ! grep -q "debs/.*\.deb" bundle_contents.txt; then
+            echo "❌ Error: No APT packages (.deb) found in the bundle!"
+            exit 1
+          fi
+
+          echo "🎉 Bundle content verification passed!"
+      
+      - name: Install Rebel (for Bootstrap)
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+    
+      - name: Run Rebel Bootstrap
+        run: |
+          echo "🚀 Running rebel-bootstrap..."
+          rebel-bootstrap \
+            --bundle builds/bundle.tar.gz \
+            --image-name e2e-rebel-service \
+            --version ${{ matrix.python-version }} \
+            --dockerfile src/rebel/docker/Dockerfile.bootstrap
+
+      - name: Verify generated Docker Image Archive
+        run: |
+          IMAGE_ARCHIVE="e2e-rebel-service_${{ matrix.python-version }}.tar.gz"
+          
+          if [ ! -f "$IMAGE_ARCHIVE" ]; then
+            echo "❌ Error: Docker image archive not found at $IMAGE_ARCHIVE!"
+            exit 1
+          fi
+          
+          echo "✅ Docker image archive $IMAGE_ARCHIVE verified."
+          
+          echo "🐳 Loading Docker image to test archive validity..."
+          docker load -i "$IMAGE_ARCHIVE"
+          
+          echo "✅ Image loaded successfully! Validating it exists in Docker images list..."
+          docker images | grep "e2e-rebel-service" | grep "${{ matrix.python-version }}"
+          
+          echo "🎉 Full E2E pipeline passed successfully!"
+      
+      - name: Prepare Scanpy test data
+        run: |
+          echo "📁 Creating data and results directories..."
+          mkdir -p tests/e2e/data tests/e2e/results
+          
+          # Base URL for downloading raw files from the specified GitHub repository
+          BASE_URL="https://raw.githubusercontent.com/alessandriLuca/Single_cell_Tutorial/main/Data"
+          
+          echo "⏬ Downloading matrix, features, and barcodes..."
+          curl -L -s -o tests/e2e/data/matrix.mtx.gz "$BASE_URL/matrix.mtx.gz"
+          curl -L -s -o tests/e2e/data/features.tsv.gz "$BASE_URL/features.tsv.gz"
+          curl -L -s -o tests/e2e/data/barcodes.tsv.gz "$BASE_URL/barcodes.tsv.gz"
+          
+          echo "✅ Data downloaded successfully:"
+          ls -la tests/e2e/data
+
+      - name: Locate libpython inside Docker
+        run: |
+          IMAGE_TAG="e2e-rebel-service:${{ matrix.python-version }}"
+          echo "🔍 Searching for libpython3*.so* inside $IMAGE_TAG..."
+          
+          # We run a temporary container to find the file path
+          # Using 'sh -c' to allow wildcard expansion inside the container
+          LIB_PATH=$(docker run --rm $IMAGE_TAG sh -c "find /opt -name 'libpython3*.so*' 2>/dev/null | head -n 1")
+          
+          if [ -z "$LIB_PATH" ]; then
+            echo "⚠️ Warning: libpython shared object not found. Your Python might be built without --enable-shared."
+          else
+            echo "✅ Found libpython at: $LIB_PATH"
+          fi
+
+      - name: Run test_scanpy.py inside Docker
+        run: |
+          IMAGE_TAG="e2e-rebel-service:${{ matrix.python-version }}"
+          echo "🚀 Running test_scanpy.py inside $IMAGE_TAG..."
+          
+          # Mount the GitHub workspace's tests/e2e folder into the container at /app/e2e
+          # We use `--user` to ensure files written back to the runner volume have the correct permissions
+          docker run --rm \
+            --user $(id -u):$(id -g) \
+            -v ${{ github.workspace }}/tests/e2e:/app/e2e \
+            $IMAGE_TAG \
+            python /app/e2e/test_scanpy.py \
+              --data-dir /app/e2e/data \
+              --results-dir /app/e2e/results
+
+      - name: Verify Scanpy Results
+        run: |
+          echo "📦 Verifying outputs in tests/e2e/results..."
+          ls -la tests/e2e/results
+          
+          # Check for the expected files generated by test_scanpy.py
+          if [ ! -f "tests/e2e/results/scanpy_clusters_umap.csv" ]; then
+            echo "❌ Error: scanpy_clusters_umap.csv not found!"
+            exit 1
+          fi
+          
+          if [ ! -f "tests/e2e/results/adata_script3.h5ad" ]; then
+            echo "❌ Error: adata_script3.h5ad not found!"
+            exit 1
+          fi
+          
+          if [ ! -f "tests/e2e/results/umap_louvain.png" ]; then
+            echo "❌ Error: umap_louvain.png not found!"
+            exit 1
+          fi
+          
+          echo "🎉 All Scanpy test outputs verified successfully! The environment works."

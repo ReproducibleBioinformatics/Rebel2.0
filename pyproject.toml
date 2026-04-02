@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=60.5", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rebel"
+version = "0.0.0"
+description = ""
+authors = [
+    { name = "Luca Alessandrì", email = "l.alessandri@unito.it" },
+    { name = "Davide Colì", email = "davide1936@gmail.com" }
+]
+readme = "README.md"
+requires-python = ">=3.12.0"
+dependencies = [
+    "pydantic==2.12.5",
+    "python-dotenv==1.2.2"
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=9.0,<10",
+    "pytest-cov>=7.1.0,<8",
+]
+
+[project.scripts]
+rebel-freeze = "rebel.freeze:main"
+rebel-bootstrap = "rebel.bootstrap:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "D", "C90"]
+
+ignore = [
+    "E1", "W1", "E2", "W2", "E3", "W3", "E5", 
+    "E402",         # Module level import not at top of file
+    "D100", "D104", # Missing docstring in public module/package
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+preview = true
