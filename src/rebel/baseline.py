@@ -25,21 +25,52 @@ def check_name(name: str) -> str:
     return name
 
 
-def apt_install(packages: list[str]) -> str:
+_SNAPSHOT = re.compile(r"^\d{8}T\d{6}Z$")
+
+
+def use_snapshot(snapshot: str) -> str:
+    """Shell that points apt at snapshot.ubuntu.com for a timestamp (e.g. 20261201T000000Z).
+
+    snapshot.ubuntu.com is HTTPS only and the bare Ubuntu image has no CA
+    certificates. Installing them from the live mirror first would pull newer
+    versions of shared libraries (libssl) than the snapshot has, and break it.
+    Instead, ``ca-certificates`` itself comes from the snapshot, fetched once
+    without TLS peer verification: apt's integrity does not rely on TLS but on
+    the GPG-signed Release files and their hashes (Ubuntu's default mirrors are
+    plain HTTP for the same reason). Every later apt call verifies TLS normally.
+    Works with one-line (22.04) and deb822 (24.04) sources, amd64 and arm64.
+    """
+    if not _SNAPSHOT.match(snapshot):
+        raise ValueError(f"apt snapshot must look like 20261201T000000Z, got {snapshot!r}")
+    base = "https://snapshot.ubuntu.com"
+    boot = "-o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false"
+    return (
+        "sed -i -E "
+        f"-e 's#https?://(archive|security)\\.ubuntu\\.com/ubuntu/?#{base}/ubuntu/{snapshot}/#g' "
+        f"-e 's#https?://ports\\.ubuntu\\.com/ubuntu-ports/?#{base}/ubuntu-ports/{snapshot}/#g' "
+        "$(ls /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null) && "
+        f"apt-get {boot} update -q && "
+        f"apt-get {boot} install -y -q --no-install-recommends ca-certificates && "
+    )
+
+
+def apt_install(packages: list[str], snapshot: str = "") -> str:
+    """Install apt packages, from the platform's dated snapshot when it has one."""
     if not packages:
         return ":"
     names = " ".join(shlex.quote(check_name(p)) for p in packages)
     return (
-        "export DEBIAN_FRONTEND=noninteractive && apt-get update -q && "
-        f"apt-get install -y -q --no-install-recommends {names}"
+        "export DEBIAN_FRONTEND=noninteractive && "
+        + (use_snapshot(snapshot) if snapshot else "")
+        + f"apt-get update -q && apt-get install -y -q --no-install-recommends {names}"
     )
 
 
-def baseline_dockerfile(base_image: str) -> str:
+def baseline_dockerfile(base_image: str, snapshot: str = "") -> str:
     """The classic recipe: the distribution image plus the distribution's R."""
     return (
         f"FROM {base_image}\n"
-        "RUN " + apt_install(BASELINE_APT) + " && rm -rf /var/lib/apt/lists/*\n"
+        "RUN " + apt_install(BASELINE_APT, snapshot) + " && rm -rf /var/lib/apt/lists/*\n"
     )
 
 

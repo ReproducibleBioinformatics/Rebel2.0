@@ -72,6 +72,33 @@ class Docker:
             cmd += ["-v", m]
         return _run(cmd + [image, "bash", "-s"], script, timeout)
 
+    def image_from_script(self, base: str, script: str, tag: str, arch: str = "amd64") -> Result:
+        """Run ``script`` on ``base`` and commit the result as ``tag``.
+
+        The container gets the network and the mounts of the machine config but
+        **no environment variables**, so nothing machine-specific (proxy, CA paths)
+        ends up in the committed image; bind mounts are never committed.
+        """
+        name = f"rebel-imagebuild-{abs(hash((base, script))) % 10**8}"
+        _run([self.bin, "rm", "-f", name])
+        cmd = [self.bin, "run", "-d", "--name", name, "--platform", f"linux/{arch}"]
+        if self.config.network:
+            cmd += ["--network", self.config.network]
+        for m in self.config.mounts:
+            cmd += ["-v", m]
+        res = _run(cmd + [base, "sleep", "infinity"])
+        if res.exit_code != 0:
+            return res
+        try:
+            res = self.exec(name, script)
+            if res.exit_code == 0:
+                commit = _run([self.bin, "commit", "--change", 'CMD ["bash"]', name, tag])
+                if commit.exit_code != 0:
+                    return commit
+            return res
+        finally:
+            _run([self.bin, "rm", "-f", name])
+
     def start(self, name: str, image: str, arch: str = "amd64", offline: bool = False) -> None:
         """Start a long-lived container (kept until ``remove``).
 

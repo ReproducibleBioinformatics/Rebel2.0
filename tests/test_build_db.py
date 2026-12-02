@@ -28,7 +28,7 @@ def test_recipe_uses_recorded_build_requirements(db):
     lines = recipe.files["r-packages.txt"].splitlines()
     wave, name, version, *urls = lines[-1].split()
     assert (name, version) == ("sf", "1.0-19") and int(wave) == len(plan.waves)
-    assert urls[0].endswith("/snap/src/contrib/sf_1.0-19.tar.gz")
+    assert urls[0].endswith("/cran/2026-12-01/src/contrib/sf_1.0-19.tar.gz")
     assert urls[-1].endswith("/Archive/sf/sf_1.0-19.tar.gz")
 
 
@@ -115,6 +115,9 @@ def test_migration_from_schema_v2_keeps_references(tmp_path):
     v2 = SCHEMA.replace("'explore', 'verify', 'verify-offline', 'isolate'", "'explore', 'verify'")
     conn.executescript(v2)
     conn.execute("INSERT INTO meta VALUES ('schema_version', '2')")
+    v2 = v2.replace(",\n    apt_snapshot TEXT NOT NULL DEFAULT ''", "")  # v2 had no apt_snapshot
+    conn.executescript("DROP TABLE platform;")
+    conn.executescript(v2[v2.index("CREATE TABLE IF NOT EXISTS platform"):v2.index("CREATE TABLE IF NOT EXISTS package_version")])
     conn.execute("INSERT INTO platform VALUES ('p', 'ubuntu:24.04', 'amd64', 'ubuntu', '24.04', '4.3.3', 'x', '3.18')")
     conn.execute("INSERT INTO install_test (platform, kind, targets, status, started_at) VALUES ('p', 'verify', '[]', 'ok', 'now')")
     conn.commit()
@@ -123,6 +126,7 @@ def test_migration_from_schema_v2_keeps_references(tmp_path):
     assert not db.conn.execute("SELECT name FROM sqlite_master WHERE sql LIKE '%install_test_v2%'").fetchall()
     tid = db.record_test("p", "isolate", ["x"], Status.OK, r_packages={"x": "1"})
     assert tid == 2 and db.test_manifest(tid)["r"] == {"x": "1"}
+    assert db.get_platform("p").apt_snapshot == ""  # column added by the v6 migration
 
 
 def test_offline_dockerfile_uses_only_local_files(db):
@@ -139,3 +143,60 @@ def test_isolated_packages_use_latest_result(db):
     assert db.isolated_packages(PLATFORM.name) == {}
     db.record_test(PLATFORM.name, "isolate", ["RCurl"], Status.OK, r_packages={"RCurl": "1.98"})
     assert db.isolated_packages(PLATFORM.name) == {"RCurl": "1.98"}
+
+
+def test_snapshot_in_recipes():
+    from dataclasses import replace
+
+    from rebel.baseline import apt_install, baseline_dockerfile, use_snapshot
+
+    cmd = apt_install(["libssl-dev"], "20261201T000000Z")
+    head, tail = cmd.split("ca-certificates", 1)
+    assert "snapshot.ubuntu.com" in head  # ca-certificates comes from the snapshot, not the live mirror
+    assert "Verify-Peer=false" in head and "Verify-Peer" not in tail  # only the bootstrap skips TLS checks
+    assert "snapshot.ubuntu.com/ubuntu/20261201T000000Z/" in cmd and cmd.endswith("libssl-dev")
+    assert "snapshot.ubuntu.com" not in apt_install(["libssl-dev"])
+    assert "20261201T000000Z" in baseline_dockerfile("ubuntu:24.04", "20261201T000000Z")
+    import pytest
+    with pytest.raises(ValueError):
+        use_snapshot("2026-12-01")
+
+
+def test_online_dockerfile_uses_platform_snapshot(db):
+    from dataclasses import replace
+
+    from rebel.builder import render_dockerfile
+
+    plan = _plan(db, "SeuratObjectLike")
+    plan.platform = replace(plan.platform, apt_snapshot="20261201T000000Z")
+    df = render_dockerfile(make_recipe(db, plan), plan)
+    assert "snapshot.ubuntu.com as of 20261201T000000Z" in df
+
+
+def test_derive_platform_inherits_hints_not_tests(db, cran_packages):
+    from rebel import platforms
+
+    db.add_apt_requirement(PLATFORM.name, "units", "0.8-5", "libudunits2-dev", "build", "fixed failure", None)
+    db.add_file_requirement(PLATFORM.name, "units", "0.8-5", "header", "udunits2.h", "libudunits2-dev")
+    db.add_learned_constraint(PLATFORM.name, "units", "0.8-5", "Rcpp", "<", "9", "test")
+    db.record_test(PLATFORM.name, "verify", ["units"], Status.OK, r_packages={"units": "0.8-5"})
+    new = platforms.derived(PLATFORM, "next", "2027-06-01")
+    assert new.cran_repo == "https://cran.example/cran/2027-06-01"
+    assert new.apt_snapshot == "20270601T000000Z"
+    db.add_platform(new)
+    # pretend the new snapshot has units 0.8-5 (unchanged) and 0.8-7 (new)
+    newrepo = f"{new.cran_repo}/src/contrib"
+    db.add_package_versions([replace_repo(p, newrepo) for p in cran_packages if p.name == "units"])
+    db.add_package_versions([replace_repo(p, newrepo, "0.8-7") for p in cran_packages if p.name == "units"])
+    counts = platforms.inherit_knowledge(db, PLATFORM.name, "next")
+    assert counts == {"apt": 2, "file": 2, "learned": 1}
+    for v in ("0.8-5", "0.8-7"):
+        (req,) = db.apt_requirements("next", "units", v)
+        assert req["apt"] == "libudunits2-dev" and req["test_id"] is None and "hint" in req["evidence"]
+    assert db.verified_packages("next") == {}  # tests are never copied
+
+
+def replace_repo(pv, repo, version=None):
+    from dataclasses import replace
+
+    return replace(pv, repository=repo, version=version or pv.version)

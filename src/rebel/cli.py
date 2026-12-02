@@ -52,8 +52,23 @@ def cmd_platform_add(db: Database, args) -> int:
     db.add_platform(Platform(
         name=args.name, base_image=args.image, arch=args.arch, os=args.os, os_version=args.os_version,
         r_version=args.r_version, cran_repo=args.cran_repo, bioc_version=args.bioc_version,
+        apt_snapshot=args.apt_snapshot,
     ))
     _print([p.__dict__ for p in db.platforms()])
+    return 0
+
+
+def cmd_platform_derive(db: Database, args) -> int:
+    from rebel import platforms
+
+    new = platforms.derived(db.get_platform(args.old), args.new, args.date)
+    db.add_platform(new)
+    print(f"{new.name}: CRAN {new.cran_repo}, apt snapshot {new.apt_snapshot}")
+    if not args.no_index:
+        cmd_index_update(db, argparse.Namespace(platform=new.name))
+    counts = platforms.inherit_knowledge(db, args.old, new.name)
+    print(f"hints inherited from {args.old}: {counts['apt']} apt build requirements, "
+          f"{counts['file']} file requirements, {counts['learned']} learned incompatibilities (all unconfirmed)")
     return 0
 
 
@@ -226,7 +241,15 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--r-version", required=True, help="the R version the distribution ships")
     pa.add_argument("--cran-repo", required=True, help="dated CRAN snapshot URL (the scan date)")
     pa.add_argument("--bioc-version", default="", help="Bioconductor release matching that R")
+    pa.add_argument("--apt-snapshot", default="", help="snapshot.ubuntu.com timestamp, e.g. 20261201T000000Z")
     pa.set_defaults(func=cmd_platform_add)
+
+    pd = pl.add_parser("derive", help="routine update: a new platform at a new date, inheriting hints")
+    pd.add_argument("old")
+    pd.add_argument("new")
+    pd.add_argument("--date", required=True, help="scan date YYYY-MM-DD (CRAN and apt snapshots)")
+    pd.add_argument("--no-index", action="store_true", help="do not download the new indexes now")
+    pd.set_defaults(func=cmd_platform_derive)
 
     ix = sub.add_parser("index", help="package indexes").add_subparsers(dest="sub", required=True)
     iu = ix.add_parser("update", help="download the PACKAGES indexes of a platform")

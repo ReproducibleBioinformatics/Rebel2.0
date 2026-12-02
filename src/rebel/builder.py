@@ -26,7 +26,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from rebel.baseline import BASELINE_APT, apt_install
+from rebel.baseline import BASELINE_APT, apt_install, use_snapshot
 from rebel.db import Database
 from rebel.resolver import Plan
 from rebel.sources.cran import USER_AGENT
@@ -70,11 +70,12 @@ class Recipe:
     r_packages_txt: str
     files: dict[str, str]  # path in /opt/rebel -> content
     offline: bool = False
+    apt_snapshot: str = ""
 
     @property
     def steps(self) -> list[str]:
         """Shell steps, in order, run as root in the image (Dockerfile RUN lines)."""
-        apt = OFFLINE_APT if self.offline else apt_install(self.apt) + " && rm -rf /var/lib/apt/lists/*"
+        apt = OFFLINE_APT if self.offline else apt_install(self.apt, self.apt_snapshot) + " && rm -rf /var/lib/apt/lists/*"
         return [apt, "bash /opt/rebel/install_r.sh"]
 
 
@@ -93,7 +94,7 @@ def make_recipe(db: Database, plan: Plan, offline: bool = False) -> Recipe:
     wave_of = {n: i for i, w in enumerate(plan.waves, 1) for n in w}
     lines = "".join(f"{wave_of[p.name]} {p.name} {p.version} {' '.join(p.source_urls)}\n" for p in plan.packages)
     return Recipe(plan.platform.base_image, apt, lines, {"r-packages.txt": lines, "install_r.sh": INSTALL_R},
-                  offline)
+                  offline, plan.platform.apt_snapshot)
 
 
 def render_dockerfile(recipe: Recipe, plan: Plan, base_ref: str = "") -> str:
@@ -120,11 +121,15 @@ COPY bundle/deb/ /opt/rebel/deb/
 RUN {OFFLINE_APT}
 """ + r_part
     apt_lines = " \\\n       ".join(recipe.apt)
+    snap = ""
+    if recipe.apt_snapshot:
+        snap = (f"# apt from snapshot.ubuntu.com as of {recipe.apt_snapshot} (exact versions, forever)\n"
+                f"RUN {use_snapshot(recipe.apt_snapshot).rstrip('& ')}\n")
     return head + f"""ARG BASE_IMAGE={p.base_image}
 FROM ${{BASE_IMAGE}}
 ARG DEBIAN_FRONTEND=noninteractive
 
-# R from the distribution + system packages the R packages need
+{snap}# R from the distribution + system packages the R packages need
 RUN apt-get update && apt-get install -y -q --no-install-recommends \\
        {apt_lines} \\
     && rm -rf /var/lib/apt/lists/*
@@ -173,8 +178,9 @@ def fetch_debs(docker, platform, apt: list[str], dest: Path) -> list[str]:
     """Download every .deb that ``apt`` needs on top of the base image, with apt's
     own resolver, into ``dest``. Returns the file names."""
     dest.mkdir(parents=True, exist_ok=True)
+    snap = use_snapshot(platform.apt_snapshot) + "\n" if platform.apt_snapshot else ""
     script = (
-        "set -e\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\n"
+        "set -e\nexport DEBIAN_FRONTEND=noninteractive\n" + snap + "apt-get update -q\n"
         "apt-get install -y -q --download-only --no-install-recommends -o Dir::Cache::archives=/out "
         + " ".join(apt) + "\nrm -rf /out/partial /out/lock\n"
     )

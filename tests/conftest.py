@@ -12,7 +12,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 PLATFORM = Platform(
     name="ubuntu-24.04_R-4.3.3_amd64", base_image="ubuntu:24.04", r_version="4.3.3",
-    cran_repo="https://cran.example/snap", bioc_version="3.18",
+    cran_repo="https://cran.example/cran/2026-12-01", bioc_version="3.18",
 )
 CRAN = f"{PLATFORM.cran_repo}/src/contrib"
 BIOC = "https://bioconductor.org/packages/3.18/bioc/src/contrib"

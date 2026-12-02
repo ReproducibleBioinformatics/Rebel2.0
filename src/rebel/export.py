@@ -53,7 +53,11 @@ def platform_index(db: Database, platform) -> dict:
 
 def recipe(platform) -> dict:
     """Everything the browser needs to write the same Dockerfile as ``rebel build``."""
-    return {"baseline_apt": BASELINE_APT, "install_r": INSTALL_R, "base_image": platform.base_image}
+    from rebel.baseline import use_snapshot
+
+    snap = use_snapshot(platform.apt_snapshot).rstrip("& ") if platform.apt_snapshot else ""
+    return {"baseline_apt": BASELINE_APT, "install_r": INSTALL_R, "base_image": platform.base_image,
+            "apt_snapshot": platform.apt_snapshot, "apt_snapshot_cmd": snap}
 
 
 def knowledge(db: Database, platform: str) -> dict:

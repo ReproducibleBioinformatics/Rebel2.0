@@ -25,14 +25,23 @@ from rebel.resolver import Plan
 
 
 def baseline_image(docker: Docker, platform: Platform) -> str:
-    """Build once the base image + distribution R (plain ``docker build``), return its tag."""
-    dockerfile = baseline_dockerfile(platform.base_image)
+    """Build once the base image + distribution R, return its tag.
+
+    With an apt snapshot the image is built by running the same RUN line in a
+    container (machine-specific apt settings come from mounted files only).
+    """
+    dockerfile = baseline_dockerfile(platform.base_image, platform.apt_snapshot)
     digest = hashlib.sha256(f"{platform.arch}\n{dockerfile}".encode()).hexdigest()[:12]
     tag = f"rebel-baseline:{digest}"
-    if not docker.image_exists(tag):
+    if docker.image_exists(tag):
+        return tag
+    if platform.apt_snapshot:
+        script = "set -e\n" + dockerfile.split("RUN ", 1)[1]
+        res = docker.image_from_script(platform.base_image, script, tag, platform.arch)
+    else:
         res = docker.build_from_text(dockerfile, tag)
-        if res.exit_code != 0:
-            raise RuntimeError(f"baseline build failed:\n{res.output[-3000:]}")
+    if res.exit_code != 0:
+        raise RuntimeError(f"baseline build failed:\n{res.output[-3000:]}")
     return tag
 
 
@@ -68,7 +77,7 @@ class Explorer:
         return sorted(apt)
 
     def install_apt(self, packages: list[str]) -> str:
-        res = self.docker.exec(self.container, apt_install(packages))
+        res = self.docker.exec(self.container, apt_install(packages, self.platform.apt_snapshot))
         if res.exit_code != 0:
             raise RuntimeError(f"apt-get failed:\n{res.output[-3000:]}")
         return res.output

@@ -122,7 +122,7 @@ class Isolator:
                 tar.wait()
             log = ""
             if apt:
-                r = self.docker.exec(cname, apt_install(apt))
+                r = self.docker.exec(cname, apt_install(apt, self.platform.apt_snapshot))
                 if r.exit_code != 0:
                     return name, False, "apt-get failed:\n" + failures.tail(r.output, 40)
             urls = " ".join(pv.source_urls)

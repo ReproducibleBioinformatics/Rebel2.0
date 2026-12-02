@@ -55,7 +55,10 @@ function buildDockerfile(plan, platform, data) {
 ARG BASE_IMAGE=${recipe.base_image}
 FROM \${BASE_IMAGE}
 ARG DEBIAN_FRONTEND=noninteractive
-
+${recipe.apt_snapshot_cmd ? `
+# apt from snapshot.ubuntu.com as of ${recipe.apt_snapshot} (exact versions, forever)
+RUN ${recipe.apt_snapshot_cmd}
+` : ""}
 # R from the distribution + system packages the R packages need
 RUN apt-get update && apt-get install -y -q --no-install-recommends \\
        ${apt.join(" \\\n       ")} \\

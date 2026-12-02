@@ -38,6 +38,7 @@ class Platform:
     r_version: str = ""
     cran_repo: str = ""  # e.g. https://packagemanager.posit.co/cran/2024-04-20
     bioc_version: str = ""  # e.g. 3.18
+    apt_snapshot: str = ""  # snapshot.ubuntu.com timestamp, e.g. 20261201T000000Z ("" = live mirror)
 
     @property
     def repositories(self) -> list[tuple[Ecosystem, str]]:

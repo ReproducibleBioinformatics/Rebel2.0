@@ -28,7 +28,7 @@ from pathlib import Path
 
 from rebel.models import Ecosystem, PackageVersion, Platform, Requirement, Status
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS platform (
     os_version   TEXT NOT NULL,
     r_version    TEXT NOT NULL,
     cran_repo    TEXT NOT NULL,
-    bioc_version TEXT NOT NULL
+    bioc_version TEXT NOT NULL,
+    apt_snapshot TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS package_version (
@@ -188,6 +189,10 @@ class Database:
             self.conn.execute("DROP TABLE install_test_v2")
             self.conn.execute("PRAGMA legacy_alter_table = OFF")
             self.conn.execute("PRAGMA foreign_keys = ON")
+        if version < 6:
+            cols = [r[1] for r in self.conn.execute("PRAGMA table_info(platform)")]
+            if cols and "apt_snapshot" not in cols:
+                self.conn.execute("ALTER TABLE platform ADD COLUMN apt_snapshot TEXT NOT NULL DEFAULT ''")
         self.conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 
     def add_file_requirement(
@@ -260,8 +265,9 @@ class Database:
         with self.conn:
             self.conn.execute(
                 """INSERT OR REPLACE INTO platform
-                   (name, base_image, arch, os, os_version, r_version, cran_repo, bioc_version)
-                   VALUES (:name, :base_image, :arch, :os, :os_version, :r_version, :cran_repo, :bioc_version)""",
+                   (name, base_image, arch, os, os_version, r_version, cran_repo, bioc_version, apt_snapshot)
+                   VALUES (:name, :base_image, :arch, :os, :os_version, :r_version, :cran_repo, :bioc_version,
+                           :apt_snapshot)""",
                 asdict(p),
             )
 
