@@ -35,7 +35,7 @@ def _plan(db: Database, args, offline: bool = False):
     from rebel.sources.archive import CranArchive
 
     platform = db.get_platform(args.platform)
-    resolver = Resolver(db, None if offline else CranArchive())
+    resolver = Resolver(db, None if offline else CranArchive(), prefer_verified=not getattr(args, "newest", False))
     plan = resolver.resolve([PackageSpec.parse(s) for s in args.packages], platform)
     for line in resolver.archive_log:
         print(f"archive: {line}", file=sys.stderr)
@@ -96,6 +96,8 @@ def cmd_resolve(db: Database, args) -> int:
         print(f"{len(plan.packages)} R packages in {len(plan.waves)} waves")
         for d in plan.downgrades:
             print(f"STEPPED BACK {d}")
+        for h in plan.held:
+            print(f"HELD {h}")
         for p in plan.packages:
             print(f"  {p.name} {p.version} [{p.ecosystem.value}]")
         for name, by in plan.missing.items():
@@ -116,8 +118,13 @@ def cmd_try(db: Database, args) -> int:
         ex.discard()
         print(f"removed {ex.container}")
         return 0
-    report = ex.run()
-    print(f"container {ex.container}: {len(report.installed)} installed in this run, done={report.done}")
+    report = ex.run(keep_going=args.keep_going)
+    print(f"container {ex.container}: {len(report.installed)} installed in this run, "
+          f"{len(report.failed)} failed, {len(report.blocked)} skipped (a dependency failed), done={report.done}")
+    if args.report:
+        Path(args.report).write_text(json.dumps({
+            "installed": report.installed, "failed": report.failed, "blocked": report.blocked,
+            "logs": report.logs}, indent=1))
     for name, cls in report.failed.items():
         print(f"\n===== FAILED {name} [{cls}]\n{report.logs[name][-3000:]}")
     return 0 if report.done else 1
@@ -184,6 +191,18 @@ def cmd_build(db: Database, args) -> int:
         return cmd_resolve(db, args)
     build_context(db, plan, Path(args.out), offline=not args.online, docker=None if args.online else _docker())
     print(f"{'online' if args.online else 'offline'} build context written to {args.out}")
+    return 0
+
+
+def cmd_impact(db: Database, args) -> int:
+    from rebel.resolver import impact
+
+    got = impact(db, args.platform, args.package)
+    print(f"if {args.package} changes version on {args.platform}:")
+    print(f"  rebuild ({len(got['rebuild'])}, compile against it): {' '.join(got['rebuild']) or '-'}")
+    print(f"  reload  ({len(got['reload'])}, import it): {' '.join(got['reload']) or '-'}")
+    print("promote the new version with a group build, e.g.:")
+    print(f"  rebel verify {args.platform} --newest {' '.join(got['rebuild'] + got['reload']) or args.package}")
     return 0
 
 
@@ -258,7 +277,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     def with_request(c):
         c.add_argument("platform")
-        c.add_argument("packages", nargs="+", help="e.g. Seurat Signac bioc:DESeq2")
+        c.add_argument("packages", nargs="*", help="e.g. Seurat Signac bioc:DESeq2")
+        c.add_argument("--packages-file", help="read more package names from a file (one per line)")
+        c.add_argument("--newest", action="store_true",
+                       help="take the newest fitting versions instead of the verified ones (safe path)")
         return c
 
     r = with_request(sub.add_parser("resolve", help="compute the install plan"))
@@ -269,6 +291,9 @@ def build_parser() -> argparse.ArgumentParser:
     t = with_request(sub.add_parser("try", help="explore: install in a live container, stop on failures"))
     t.add_argument("--jobs", type=int, default=4)
     t.add_argument("--discard", action="store_true", help="remove the exploration container")
+    t.add_argument("--keep-going", action="store_true",
+                   help="do not stop at failures: skip their dependants and continue (batch runs)")
+    t.add_argument("--report", help="write installed / failed / skipped and failure logs to this JSON file")
     t.set_defaults(func=cmd_try)
 
     f = with_request(sub.add_parser("fix", help="add apt packages as the fix for a failed package"))
@@ -296,6 +321,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="download apt and R sources at build time instead of bundling them")
     b.add_argument("--force", action="store_true")
     b.set_defaults(func=cmd_build)
+
+    im = sub.add_parser("impact", help="what must be re-tested when a package changes version (cascade)")
+    im.add_argument("platform")
+    im.add_argument("package")
+    im.set_defaults(func=cmd_impact)
 
     le = sub.add_parser("learn", help="record an incompatibility shown by a failed group build")
     le.add_argument("platform")
@@ -327,6 +357,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if hasattr(args, "packages_file"):
+        if args.packages_file:
+            args.packages += Path(args.packages_file).read_text().split()
+        if not args.packages:
+            raise SystemExit("give package names or --packages-file")
     with Database(args.db) as db:
         return args.func(db, args)
 

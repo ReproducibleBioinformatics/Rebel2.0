@@ -50,6 +50,7 @@ class WaveReport:
     installed: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)  # name -> failure class
     logs: dict[str, str] = field(default_factory=dict)
+    blocked: dict[str, str] = field(default_factory=dict)  # name -> failed dependency (keep_going)
     done: bool = False
 
 
@@ -86,17 +87,31 @@ class Explorer:
         res = self.docker.exec(self.container, 'for f in /rebel/status/*; do [ -e "$f" ] && echo "$(basename "$f") $(cat "$f")"; done; true')
         return dict(line.split(" ", 1) for line in res.output.split("\n") if " " in line)
 
-    def run(self) -> WaveReport:
-        """Install every pending wave; stop after the first wave with failures."""
+    def run(self, keep_going: bool = False) -> WaveReport:
+        """Install every pending wave.
+
+        Default: stop after the first wave with failures (interactive triage).
+        ``keep_going``: record failures, skip every package that depends on a
+        failed one, and continue to the end (batch runs over many packages).
+        """
         self.ensure_container()
         apt = self.known_build_apt()
         if apt:
             self.install_apt(apt)
         report = WaveReport()
         by_name = {p.name: p for p in self.plan.packages}
+        deps = {p.name: {r.name for r in p.runtime_deps if r.name in by_name} for p in self.plan.packages}
         for i, wave in enumerate(self.plan.waves, 1):
             status = self.statuses()
-            pending = [n for n in wave if status.get(n) != "ok"]
+            pending = []
+            for n in wave:
+                if status.get(n) == "ok":
+                    continue
+                bad = sorted(d for d in deps[n] if d in report.failed or d in report.blocked)
+                if bad:
+                    report.blocked[n] = bad[0]
+                    continue
+                pending.append(n)
             if not pending:
                 continue
             lines = "".join(f"{n} {by_name[n].version} {' '.join(by_name[n].source_urls)}\n" for n in pending)
@@ -117,9 +132,9 @@ class Explorer:
                 report.failed[n] = cls
                 report.logs[n] = log
                 self.db.record_failure(self.platform.name, n, by_name[n].version, cls, log)
-            if report.failed:
+            if report.failed and not keep_going:
                 return report
-        report.done = True
+        report.done = not report.failed and not report.blocked
         return report
 
     def fix(self, package: str, apt: list[str]) -> None:

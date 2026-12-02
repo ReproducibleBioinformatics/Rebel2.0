@@ -156,3 +156,32 @@ def test_verdict(db):
     assert verdict(db, plan) == ("verified", f"installed together in clean build #{tid}")
     _, bad = _resolve(db, "nope")
     assert verdict(db, bad)[0] == "impossible"
+
+
+def test_safe_path_prefers_the_verified_version(db):
+    """A verified older version beats a newer untested one, unless --newest is asked."""
+    from rebel.models import Status
+
+    archive = FakeArchive()
+    _, plan = _resolve(db, "SeuratObjectLike", archive=archive)
+    assert plan.versions["Matrix"] == "1.6-5"
+    db.add_package_versions(pv for pv in FakeArchive().walk("Matrix") if pv.version == "1.6-4")  # it was installed
+    db.record_test(PLATFORM.name, "verify", ["x"], Status.OK, r_packages={"Matrix": "1.6-4", "lattice": "0.22-7"})
+    r = Resolver(db, archive)
+    safe = r.resolve([PackageSpec("SeuratObjectLike")], PLATFORM)
+    assert safe.versions["Matrix"] == "1.6-4"
+    assert safe.held == ["Matrix: verified 1.6-4 kept (newer untested: 1.6-5)"]
+    newest = Resolver(db, archive, prefer_verified=False).resolve([PackageSpec("SeuratObjectLike")], PLATFORM)
+    assert newest.versions["Matrix"] == "1.6-5" and not newest.held
+
+
+def test_impact_lists_rebuilds_and_reloads(db):
+    from rebel.models import Status
+    from rebel.resolver import impact
+
+    plan = _resolve(db, "sf", archive=FakeArchive())[1]
+    db.record_test(PLATFORM.name, "verify", ["sf"], Status.OK, r_packages=plan.versions)
+    got = impact(db, PLATFORM.name, "Rcpp")
+    assert {"sf", "s2", "units"} <= set(got["rebuild"])  # LinkingTo: Rcpp
+    assert "Rcpp" not in got["rebuild"] + got["reload"]
+    assert impact(db, PLATFORM.name, "DBI") == {"rebuild": [], "reload": ["sf"]}

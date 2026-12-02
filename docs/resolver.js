@@ -142,7 +142,14 @@ function unblock(name, cands, known, selected, roots, byName, banned, rVersion, 
   return false;
 }
 
-function resolve(byName, request, platform, learned = new Map(), maxRounds = 25) {
+// One level deep: can every dependency of c be met by some version usable with R?
+function depsSatisfiable(c, byName, rVersion) {
+  return c.deps.every((d) => BASE_PACKAGES.has(d.name) || !byName.has(d.name) ||
+    byName.get(d.name).some((o) => fits(o, [d], rVersion)));
+}
+
+function resolve(byName, request, platform, learned = new Map(), preferred = {}, maxRounds = 25) {
+  // preferred: name -> version verified on the platform (the safe path), {} to always take the newest
   // request: [{name, ecosystem|null}]; learned: "name@version" -> [{name, op, version}] (constrain, never add)
   const roots = new Map(request.map((s) => [s.name, s]));
   const rVersion = platform.r_version;
@@ -169,7 +176,8 @@ function resolve(byName, request, platform, learned = new Map(), maxRounds = 25)
       const bannedN = banned.get(name) || new Set();
       const fit = cands.filter((c) => !bannedN.has(c.version) && fits(c, reqs, rVersion));
       const prev = selected.get(name);
-      let pick = prev && fit.includes(prev) ? prev : (fit[0] || null);
+      const safe = fit.find((c) => c.version === preferred[name]) || null;
+      let pick = prev && fit.includes(prev) ? prev : (safe || fit[0] || null);
       if (!pick) {
         const hints = [];
         if (unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned)) steppedBack = true;
@@ -196,10 +204,19 @@ function resolve(byName, request, platform, learned = new Map(), maxRounds = 25)
     if (stable) break;
   }
   const { order, waves } = topoWaves(selected);
+  const held = [];
+  for (const c of order) {
+    if (preferred[c.name] !== c.version) continue;
+    const reqs = (known.get(c.name) || []).map((x) => x.req);
+    const bannedN = banned.get(c.name) || new Set();
+    const newer = (byName.get(c.name) || []).filter((o) => compareVersions(o.version, c.version) > 0 &&
+      !bannedN.has(o.version) && fits(o, reqs, rVersion) && depsSatisfiable(o, byName, rVersion));
+    if (newer.length) held.push(`${c.name}: verified ${c.version} kept (newer untested: ${newer[0].version})`);
+  }
   const rb = new Map([...result.requiredBy].map(([k, v]) => [k, [...new Set(v)].sort()]));
   return {
     ok: !result.missing.size && !result.conflicts.length,
-    packages: order, waves, requiredBy: rb, downgrades,
+    packages: order, waves, requiredBy: rb, downgrades, held,
     missing: result.missing, conflicts: result.conflicts,
   };
 }

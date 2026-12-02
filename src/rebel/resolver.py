@@ -48,6 +48,7 @@ class Plan:
     missing: dict[str, list[str]] = field(default_factory=dict)  # name -> required by
     conflicts: list[Conflict] = field(default_factory=list)
     downgrades: list[str] = field(default_factory=list)  # dependencies stepped back, and why
+    held: list[str] = field(default_factory=list)  # kept at a verified version although a newer one fits
 
     @property
     def ok(self) -> bool:
@@ -65,12 +66,27 @@ def _satisfies(pv: PackageVersion, reqs: list[Requirement], r_version: str) -> b
     return all(rversion.satisfies(pv.version, q.op, q.version) for q in reqs)
 
 
+def _deps_satisfiable(pv: PackageVersion, by_name, r_version: str) -> bool:
+    """One level deep: can every dependency of ``pv`` be met by some version usable with R?"""
+    for req in pv.runtime_deps:
+        if req.name in BASE_PACKAGES or req.name not in by_name:
+            continue
+        if not any(_satisfies(c, [req], r_version) for c in by_name[req.name]):
+            return False
+    return True
+
+
 class Resolver:
-    def __init__(self, db: Database, archive=None, max_rounds: int = 25):
+    def __init__(self, db: Database, archive=None, max_rounds: int = 25, prefer_verified: bool = True):
         """``archive``: an object with ``walk(name, known)`` (``CranArchive``), or None
-        to resolve from the database only (offline)."""
+        to resolve from the database only (offline).
+
+        ``prefer_verified``: among the versions that fit, take the one already
+        verified on the platform (the "safe path") before a newer, untested one.
+        """
         self.db = db
         self.archive = archive
+        self.prefer_verified = prefer_verified
         self.max_rounds = max_rounds
         self.archive_log: list[str] = []
 
@@ -101,6 +117,9 @@ class Resolver:
         roots = {s.name: s for s in specs}
         r_version = platform.r_version
         learned = self.db.learned_constraints(platform.name)
+        preferred: dict[str, str] = {}
+        if self.prefer_verified:
+            preferred = self.db.verified_packages(platform.name) | self.db.isolated_packages(platform.name)
 
         selected: dict[str, PackageVersion] = {}
         # constraint lists hold (requirement, package that declared it)
@@ -132,7 +151,8 @@ class Resolver:
                     cands.sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
                     fit = [old]
                 prev = selected.get(name)
-                pick = prev if prev in fit else (fit[0] if fit else None)
+                safe = next((c for c in fit if c.version == preferred.get(name)), None)
+                pick = prev if prev in fit else (safe or (fit[0] if fit else None))
                 if pick is None:
                     hints: list[str] = []
                     if self._unblock(name, cands, known, selected, roots, by_name, banned, platform, plan, hints):
@@ -157,6 +177,15 @@ class Resolver:
             if stable:
                 break
         plan.packages, plan.waves = topo_waves(selected)
+        for pv in plan.packages:  # report what the safe path kept back
+            if preferred.get(pv.name) != pv.version:
+                continue
+            reqs = [r for r, _ in known[pv.name]]
+            newer = [c for c in by_name.get(pv.name, [])
+                     if rversion.compare(c.version, pv.version) > 0 and c.version not in banned[pv.name]
+                     and _satisfies(c, reqs, r_version) and _deps_satisfiable(c, by_name, r_version)]
+            if newer:
+                plan.held.append(f"{pv.name}: verified {pv.version} kept (newer untested: {newer[0].version})")
         return plan
 
     def _removed_from_cran(self, name, roots, by_name, reqs, platform) -> bool:
@@ -257,6 +286,28 @@ class Resolver:
             have = ", ".join(c.version for c in cands)
             reason = f"no version satisfies [{wanted}] with R {platform.r_version}; available: {have}"
         return Conflict(name, reason, sorted(set(required_by)))
+
+
+def impact(db: Database, platform: str, package: str) -> dict[str, list[str]]:
+    """What must be re-tested when ``package`` changes version on a platform (the cascade).
+
+    rebuild - packages that compile against it (LinkingTo): their binaries embed its
+              headers, so a new version can break them without any change on their side
+              (the Matrix 1.6-2 / irlba / SeuratObject case)
+    reload  - packages that only import it (Depends/Imports): a load test is enough
+    Only verified packages are listed: unverified ones get tested anyway.
+    """
+    p = db.get_platform(platform)
+    verified = db.verified_packages(platform) | db.isolated_packages(platform)
+    out: dict[str, list[str]] = {"rebuild": [], "reload": []}
+    for pv in db.candidates(p, CRAN_ARCHIVE):
+        if verified.get(pv.name) != pv.version:
+            continue
+        if any(r.name == package for r in pv.linking_to):
+            out["rebuild"].append(pv.name)
+        elif any(r.name == package for r in [*pv.depends, *pv.imports]):
+            out["reload"].append(pv.name)
+    return {k: sorted(set(v)) for k, v in out.items()}
 
 
 def verdict(db: Database, plan: Plan) -> tuple[str, str]:

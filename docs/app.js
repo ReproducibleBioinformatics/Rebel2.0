@@ -103,7 +103,8 @@ async function run() {
     if (!learned.has(k)) learned.set(k, []);
     learned.get(k).push({ name: l.dep, op: l.op, version: l.dep_version });
   }
-  const plan = resolve(data.byName, request, platform, learned);
+  const preferred = { ...data.knowledge.verified_packages, ...(data.knowledge.isolated_packages || {}) };
+  const plan = resolve(data.byName, request, platform, learned, $("newest").checked ? {} : preferred);
   plan.request = request.map((r) => r.name);
   const ms = Math.round(performance.now() - t0);
   const verified = data.knowledge.verified_packages;
@@ -126,6 +127,7 @@ async function run() {
     `<span class="chip ${nVerified === plan.packages.length ? "ok" : "warn"}">${nVerified}/${plan.packages.length} verified on this platform</span>`,
   ];
   if (nArchive) chips.push(`<span class="chip warn">${nArchive} taken from the CRAN archive</span>`);
+  if (plan.held.length) chips.push(`<span class="chip">${plan.held.length} kept at verified versions (safe path)</span>`);
   if (plan.downgrades.length) chips.push(`<span class="chip warn">${plan.downgrades.length} dependencies stepped back</span>`);
   $("summary").innerHTML = chips.join("");
 
