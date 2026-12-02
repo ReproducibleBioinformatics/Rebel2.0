@@ -20,8 +20,8 @@ R exactly as `apt` ships it, nothing upgraded.
 | Taken from the CRAN archive | Matrix 1.6-5, MASS 7.3-60.0.1 | Matrix 1.6-5, MASS 7.3-60.0.1, S7 0.2.2 |
 | Install failures during exploration | 2 (`curl`, `openssl`) | 2 (`curl`, `openssl`) |
 | Fix (apt) | `libcurl4-openssl-dev`, `libssl-dev` | same |
-| Clean verified build | ✅ 12.9 min, 111 R + 258 apt packages | VERIFY22 |
-| Second independent build, same manifest? | REPRO24 | — |
+| Clean verified build | ✅ 12.9 min, 111 R + 258 apt packages | ✅ 11.9 min, 111 R + 249 apt packages |
+| Second independent build, same manifest? | ✅ 12.5 min — **identical**: same 111 R and 258 apt packages, same versions | — |
 
 Both images load Seurat and Signac and run a minimal Seurat workflow
 (`CreateSeuratObject` + `NormalizeData`).
@@ -121,6 +121,32 @@ before installing anything.
 | r2u / Posit binaries | Fast, apt-resolved; tied to CRAN's own (latest) R builds, not to "the R your distribution ships". Useful as a source of binaries later. |
 | conda-forge / pixi | One solver for R + system libraries, but incomplete Bioconductor coverage and the stability issues noted in the proposal. |
 | Nix / Guix | Fully deterministic trees down to libc — the closest to the vision — but a different ecosystem from the Ubuntu + Docker setups users actually run. |
+
+### System packages: names and versions over time
+
+R and Bioconductor keep every version online, under stable names. apt does not:
+
+* **Versions disappear.** Ubuntu mirrors keep only the latest version of each
+  package; `libssl-dev 3.0.2-0ubuntu1.30` will not be downloadable from them
+  next year. This is the bigger risk for rebuilding old recipes.
+* **Names change between releases** (never within one): `libcurl4` →
+  `libcurl4t64` (64-bit `time_t` transition), `libicu70` → `libicu74`.
+
+Planned answers, in order of importance:
+
+1. **Dated apt snapshots** — `snapshot.ubuntu.com` (official; Debian has had
+   `snapshot.debian.org` since 2005) serves the whole archive as it was at
+   any timestamp: `apt-get update --snapshot 20261201T000000Z`. Same role as
+   the dated CRAN snapshot. *Not tested yet: the host is not reachable from
+   the environment used for this prototype.*
+2. **Requirements stored as files** (`file_requirement` table): what a
+   package really needs is `curl/curl.h` and `libcurl.so.4`, not a package
+   name. Files are stable across releases; the apt name on each release is a
+   lookup in that release's `Contents` index. Sonames are recorded from every
+   verified build, headers / pkg-config modules / programs from every fixed
+   failure.
+3. **Ship the `.deb` files** in the bundle for fully offline archives (the
+   CREDO approach), when needed.
 
 ### Open questions for the real implementation
 
