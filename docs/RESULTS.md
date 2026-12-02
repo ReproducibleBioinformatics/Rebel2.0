@@ -22,9 +22,9 @@ R exactly as `apt` ships it, nothing upgraded.
 | Fix (apt) | `libcurl4-openssl-dev`, `libssl-dev` | same |
 | Clean verified build | ✅ 12.9 min, 111 R + 258 apt packages | ✅ 11.9 min, 111 R + 249 apt packages |
 | Second independent build, same manifest? | ✅ 12.5 min — **identical**: same 111 R and 258 apt packages, same versions | — |
-| Offline bundle (`rebel build`) | 303 MB: 167 `.deb` + 111 R sources, written in < 2 min | OFF22_BUNDLE |
+| Offline bundle (`rebel build`) | 303 MB: 167 `.deb` + 111 R sources, written in < 2 min | 285 MB: 148 `.deb` + 111 R sources |
 | **`docker build --network none`** | ✅ 15 min (sharing the CPU with another job); manifest **identical** to the online builds | OFF22_BUILD |
-| Per-package isolation | 111/111 after triage; 3 hidden requirements found | ISO22 |
+| Per-package isolation | 111/111 after triage; 3 hidden requirements found | 111/111 after triage; the same 3 hidden requirements; 20 min including the group build |
 
 Both images load Seurat and Signac and run a minimal Seurat workflow
 (`CreateSeuratObject` + `NormalizeData`).
@@ -85,7 +85,14 @@ Ubuntu 24.04 it found exactly those three:
 | Rsamtools | `cannot find -lcurl` | `libcurl4-openssl-dev` |
 
 After recording them, all 111 packages build alone. Asking the database for
-`RCurl` only now yields a correct recipe.
+`RCurl` only now yields a correct recipe. Ubuntu 22.04 showed the same three,
+with the same errors — but knowledge is still recorded per platform, because
+the apt names differ between releases (`libcurl4` vs `libcurl4t64`).
+
+Each fix is also stored as the **file** that was missing (`curl/curl.h`,
+`openssl/opensslv.h`, the `curl-config` program) and every compiled package's
+linked **sonames** (`libcurl.so.4`, `libssl.so.3`, `libicu*.so`), so the same
+need can be mapped to the right apt name on another release.
 
 ## What the database holds after the milestone
 
@@ -118,18 +125,18 @@ After recording them, all 111 packages build alone. Asking the database for
 
 1. **Full scan cost.** REBEL 1.0 needed ~2 weeks for 1,000 packages because
    every test reinstalled the whole dependency tree in a fresh container.
-   Building in topological order and reusing what is installed (the way a
-   distribution build farm works) changes the order of magnitude. Rough
-   estimate from this run (~28 core-seconds per package for a heavy,
-   compiled-heavy tree): all of CRAN ≈ 150–250 core-hours per platform,
-   i.e. 1–2 days on a 4-core machine, a few hours on 32 cores; Bioconductor
-   software adds ~10%. Two architectures × two Ubuntu releases is a matter of
-   days on the two machines planned in the budget, not months. *To be
-   confirmed with a real full run.*
-2. **Attribution of build requirements.** In a shared build, a library added
-   for package A hides the same need of package B. Planned remedy: a second,
-   per-package pass that installs each package with only its recorded
-   requirements on top of cached dependencies (≈ doubles the cost).
+   Measured here on 4 cores: a group build of 111 packages (70 compiled) takes
+   ~12.5 min, i.e. ~27 core-seconds per package; the isolation pass adds
+   ~8 min for 111 packages because dependencies are reused pre-compiled.
+   Only 22% of CRAN needs compilation (63% in this tree), so ~20 core-seconds
+   per package is a reasonable average: all of CRAN ≈ 150 core-hours for the
+   group build + ~100 for isolation, per platform. That is ~2.5 days on a
+   4-core machine, or ~8 hours on 32 cores; two Ubuntu releases × two
+   architectures fit in a few days on the machines planned in the budget.
+   Failed packages and re-tests add to this. *To be confirmed by a real full
+   run.*
+2. **Attribution of build requirements.** Solved in the prototype by the
+   isolation pass (see above); it roughly doubles compile time.
 3. **Triage.** REBEL 1.0 saw 33% failures on random CRAN packages. Failures
    cluster: one missing library explains many packages, and missing
    headers / pkg-config modules / programs map deterministically to apt
@@ -142,8 +149,12 @@ After recording them, all 111 packages build alone. Asking the database for
    group builds reveal it. Groups are tested on demand (when someone asks)
    and cached, not enumerated.
 5. **Keeping it alive.** Re-scan only what changed between CRAN snapshots;
-   pin apt with `snapshot.ubuntu.com` (not tested here) so old recipes keep
-   building; Bioconductor is frozen per release, which helps.
+   offline bundles keep old recipes buildable without any mirror; Bioconductor
+   is frozen per release, which helps.
+6. **Storage.** One offline bundle for Seurat + Signac is ~300 MB. Storing
+   `.deb` files and R tarballs once, by content hash, instead of per recipe,
+   keeps a full-CRAN archive in the tens of GB per platform (R sources ≈ 1 MB
+   on average), within reach of Zenodo records split per platform.
 
 ### Alternatives considered
 
