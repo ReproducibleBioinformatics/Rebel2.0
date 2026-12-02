@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REBEL 2.0 explorer</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #2d5bd7; --ok: #1f7a4d; --ok-bg: #e5f3eb; --warn: #9a6200; --warn-bg: #fbf0dc;
+  --bad: #b3261e; --bad-bg: #fbe4e2; --code: #f1f0ec;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a09f99; --line: #34332f;
+    --accent: #7ea2ff; --ok: #6fd3a0; --ok-bg: #173226; --warn: #f0c060; --warn-bg: #3a2e14;
+    --bad: #ff8a80; --bad-bg: #3d1a17; --code: #262624;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+header h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--muted); }
+.notice { margin: 16px 0; padding: 10px 14px; border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 8px; font-size: 14px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
+.panel h2 { font-size: 16px; margin: 0 0 10px; }
+label { font-weight: 600; font-size: 13px; display: block; margin-bottom: 4px; }
+.row { display: grid; grid-template-columns: 1fr 2fr auto; gap: 12px; align-items: end; }
+@media (max-width: 720px) { .row { grid-template-columns: 1fr; } }
+select, textarea, button { font: inherit; color: inherit; }
+select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+textarea { min-height: 42px; resize: vertical; font-family: var(--mono); font-size: 14px; }
+button { padding: 9px 16px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--line); padding: 5px 10px; font-size: 13px; }
+.platform-info { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { padding: 4px 10px; border-radius: 999px; font-size: 13px; background: var(--code); }
+.chip.ok { background: var(--ok-bg); color: var(--ok); } .chip.bad { background: var(--bad-bg); color: var(--bad); }
+.chip.warn { background: var(--warn-bg); color: var(--warn); }
+.problem { border-left: 3px solid var(--bad); padding: 6px 10px; margin: 6px 0; background: var(--bad-bg); border-radius: 0 6px 6px 0; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+td.mono, .mono { font-family: var(--mono); font-size: 13px; }
+.badge { font-size: 12px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.badge.ok { background: var(--ok-bg); color: var(--ok); } .badge.none { background: var(--code); color: var(--muted); }
+.badge.archive { background: var(--warn-bg); color: var(--warn); }
+pre { background: var(--code); padding: 12px; border-radius: 8px; overflow: auto; font-size: 12.5px; max-height: 460px; margin: 0; }
+details summary { cursor: pointer; }
+.tree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1px dashed var(--line); }
+.tree > ul { border-left: 0; padding-left: 0; }
+.tree li { margin: 1px 0; font-family: var(--mono); font-size: 13px; }
+.tree .seen { color: var(--muted); }
+.toolbar { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.muted { color: var(--muted); }
+.hidden { display: none; }
+#status { margin-top: 8px; color: var(--muted); font-size: 13px; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>REBEL 2.0 explorer</h1>
+    <p>Ask for packages on a pinned platform: see whether they are in the database, their full dependency tree,
+      incompatibilities, and a Dockerfile.</p>
+  </header>
+  <div class="notice"><strong>Exploratory prototype.</strong> The code and this page were generated with AI assistance to
+    test feasibility; they will be rewritten from scratch by a person before any real use. See the repository README.</div>
+
+  <section class="panel">
+    <div class="row">
+      <div>
+        <label for="platform">Platform</label>
+        <select id="platform"></select>
+      </div>
+      <div>
+        <label for="request">Packages (space or comma separated; prefix <span class="mono">bioc:</span> or <span class="mono">cran:</span> to force)</label>
+        <textarea id="request" spellcheck="false">Seurat Signac</textarea>
+      </div>
+      <button id="go">Resolve</button>
+    </div>
+    <div class="platform-info" id="platform-info"></div>
+    <div id="status"></div>
+  </section>
+
+  <div id="results" class="hidden">
+    <section class="panel">
+      <h2>Summary</h2>
+      <div class="chips" id="summary"></div>
+      <div id="problems"></div>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar"><h2>Dockerfile</h2>
+        <span><button class="secondary" id="copy">Copy</button> <button class="secondary" id="download">Download</button></span>
+      </div>
+      <p class="muted" id="docker-note"></p>
+      <pre id="dockerfile"></pre>
+    </section>
+
+    <section class="panel">
+      <h2>Packages, in install order</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>Package</th><th>Version</th><th>Source</th><th>In database</th><th>System packages</th><th>Required by</th></tr></thead>
+        <tbody id="packages"></tbody>
+      </table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Dependency tree</h2>
+      <div class="tree" id="tree"></div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Database</h2>
+    <div id="db-stats" class="muted">Loading...</div>
+    <details id="tests-box" class="hidden"><summary>Verified builds</summary><div id="tests"></div></details>
+    <details id="failures-box" class="hidden"><summary>Failures seen during exploration (triage log)</summary><div id="failures"></div></details>
+  </section>
+</main>
+<script src="resolver.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

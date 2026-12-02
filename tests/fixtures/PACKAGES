@@ -1,0 +1,99 @@
+Package: sf
+Version: 1.0-19
+Depends: methods, R (>= 3.3.0)
+Imports: classInt (>= 0.4-1), DBI (>= 0.8), graphics, grDevices, grid,
+        magrittr, s2 (>= 1.1.0), stats, tools, units (>= 0.7-0), utils
+LinkingTo: Rcpp
+SystemRequirements: GDAL (>= 2.0.1), GEOS (>= 3.4.0), PROJ (>= 4.8.0),
+        sqlite3
+
+Package: classInt
+Version: 0.4-10
+Depends: R (>= 2.2)
+Imports: grDevices, stats, graphics, e1071, class, KernSmooth
+
+Package: DBI
+Version: 1.2.3
+Depends: methods, R (>= 3.0.0)
+
+Package: magrittr
+Version: 2.0.3
+Depends: R (>= 3.4.0)
+
+Package: s2
+Version: 1.1.7
+Depends: R (>= 3.0.0)
+Imports: Rcpp, wk (>= 0.6.0)
+LinkingTo: Rcpp, wk
+SystemRequirements: cmake, OpenSSL >= 1.0.1
+
+Package: wk
+Version: 0.9.4
+Depends: R (>= 2.10)
+
+Package: units
+Version: 0.8-5
+Depends: R (>= 3.0.2)
+Imports: Rcpp
+LinkingTo: Rcpp (>= 0.12.10)
+SystemRequirements: udunits-2
+
+Package: Rcpp
+Version: 1.0.13
+Imports: methods, utils
+
+Package: e1071
+Version: 1.7-16
+Imports: graphics, grDevices, class, stats, methods, utils, proxy
+
+Package: proxy
+Version: 0.4-27
+Depends: R (>= 3.4.0)
+Imports: stats, utils
+
+Package: class
+Version: 7.3-22
+Depends: R (>= 3.0.0), stats, utils
+Imports: MASS
+
+Package: MASS
+Version: 7.3-61
+Depends: R (>= 4.4.0), grDevices, graphics, stats, utils
+Imports: methods
+
+Package: KernSmooth
+Version: 2.23-24
+Depends: R (>= 2.5.0), stats
+
+Package: needsNewR
+Version: 0.1.0
+Depends: R (>= 9.0.0)
+Imports: DBI (>= 99.0)
+
+Package: brokenDep
+Version: 1.0.0
+Imports: doesNotExist
+
+Package: Matrix
+Version: 1.7-6
+Path: 4.7.0/Recommended
+Depends: R (>= 4.7), methods
+Imports: lattice
+
+Package: Matrix
+Version: 1.7-6
+Depends: R (>= 4.4), methods
+Imports: lattice
+
+Package: lattice
+Version: 0.22-7
+Depends: R (>= 4.0.0)
+
+Package: SeuratObjectLike
+Version: 5.4.0
+Depends: R (>= 4.1.0)
+Imports: Matrix (>= 1.6-4)
+
+Package: wantsNewMatrix
+Version: 1.0
+Imports: Matrix (>= 1.7-0)

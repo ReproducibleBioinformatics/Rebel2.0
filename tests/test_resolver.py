@@ -1,0 +1,74 @@
+from conftest import ARCHIVE, PLATFORM, FakeArchive
+
+from rebel.models import PackageSpec
+from rebel.resolver import Resolver
+
+
+def _resolve(db, *names, archive=None):
+    r = Resolver(db, archive)
+    return r, r.resolve([PackageSpec.parse(n) for n in names], PLATFORM)
+
+
+def test_closure_order_and_waves(db):
+    _, plan = _resolve(db, "sf", archive=FakeArchive())
+    assert plan.versions["MASS"] == "7.3-60.0.1"
+    names = [p.name for p in plan.packages]
+    assert plan.ok, (plan.missing, [str(c) for c in plan.conflicts])
+    for dep, dependant in [("Rcpp", "units"), ("wk", "s2"), ("MASS", "class"), ("s2", "sf")]:
+        assert names.index(dep) < names.index(dependant)
+    assert plan.waves[-1] == ["sf"]
+    assert all(set(w) for w in plan.waves)
+
+
+def test_matrix_case_goes_to_the_archive(db):
+    """The classic case: R from apt (4.3.3) and a current package needing Matrix.
+
+    Today's CRAN only has Matrix builds for R >= 4.4; the resolver must walk
+    back the archive, newest first, and stop at the first version that fits.
+    """
+    archive = FakeArchive()
+    r, plan = _resolve(db, "SeuratObjectLike", archive=archive)
+    assert plan.ok
+    assert plan.versions["Matrix"] == "1.6-5"
+    assert archive.downloads == ["Matrix_1.7-5", "Matrix_1.7-0", "Matrix_1.6-5"]  # stopped there
+    matrix = next(p for p in plan.packages if p.name == "Matrix")
+    assert matrix.tarball_url == f"{ARCHIVE}/Matrix/Matrix_1.6-5.tar.gz"
+    assert any("Matrix" in line for line in r.archive_log)
+
+    # The archived versions are now in the database: resolving offline gives the same plan.
+    _, again = _resolve(db, "SeuratObjectLike")
+    assert again.versions == plan.versions
+
+
+def test_without_archive_the_matrix_case_is_a_clear_conflict(db):
+    _, plan = _resolve(db, "SeuratObjectLike")
+    assert not plan.ok
+    (c,) = plan.conflicts
+    assert c.package == "Matrix" and "needs R >= 4.4" in c.reason and "4.3.3" in c.reason
+    assert c.required_by == ["SeuratObjectLike"]
+
+
+def test_incompatible_group_is_reported(db):
+    """Matrix >= 1.7-0 cannot exist on R 4.3.3: the group has no solution."""
+    _, plan = _resolve(db, "SeuratObjectLike", "wantsNewMatrix", archive=FakeArchive())
+    assert not plan.ok
+    assert any(c.package == "Matrix" and "wantsNewMatrix" in c.required_by for c in plan.conflicts)
+
+
+def test_missing_and_r_version_conflicts(db):
+    _, plan = _resolve(db, "needsNewR", "brokenDep", "nope")
+    assert set(plan.missing) == {"doesNotExist", "nope"}
+    assert any(c.package == "needsNewR" for c in plan.conflicts)
+
+
+def test_bioc_and_explicit_ecosystem(db):
+    _, plan = _resolve(db, "bioc:S4Vectors")
+    assert [p.name for p in plan.packages] == ["BiocGenerics", "S4Vectors"]
+    _, plan = _resolve(db, "cran:S4Vectors")
+    assert "S4Vectors" in plan.missing
+
+
+def test_resolution_is_deterministic(db):
+    a = _resolve(db, "sf", "SeuratObjectLike", archive=FakeArchive())[1]
+    b = _resolve(db, "SeuratObjectLike", "sf", archive=FakeArchive())[1]
+    assert a.versions == b.versions and a.waves == b.waves

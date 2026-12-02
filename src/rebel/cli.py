@@ -1,0 +1,243 @@
+"""REBEL 2.0 prototype command line.
+
+Typical session:
+
+    rebel platform add ubuntu-24.04_R-4.3.3_amd64 --image ubuntu:24.04 --r-version 4.3.3 \
+        --cran-repo https://packagemanager.posit.co/cran/2026-12-01 --bioc-version 3.18
+    rebel index update ubuntu-24.04_R-4.3.3_amd64
+    rebel resolve ubuntu-24.04_R-4.3.3_amd64 Seurat Signac
+    rebel try     ubuntu-24.04_R-4.3.3_amd64 Seurat Signac      # explore, stops on failures
+    rebel fix     ubuntu-24.04_R-4.3.3_amd64 Seurat Signac --for hdf5r --apt libhdf5-dev
+    rebel verify  ubuntu-24.04_R-4.3.3_amd64 Seurat Signac      # clean rebuild + manifest
+    rebel build   ubuntu-24.04_R-4.3.3_amd64 Seurat Signac --out ctx/
+    rebel export  site/data
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from rebel import __version__
+from rebel.db import Database
+from rebel.models import PackageSpec, Platform
+
+
+def _print(obj) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def _plan(db: Database, args, offline: bool = False):
+    from rebel.resolver import Resolver
+    from rebel.sources.archive import CranArchive
+
+    platform = db.get_platform(args.platform)
+    resolver = Resolver(db, None if offline else CranArchive())
+    plan = resolver.resolve([PackageSpec.parse(s) for s in args.packages], platform)
+    for line in resolver.archive_log:
+        print(f"archive: {line}", file=sys.stderr)
+    return plan
+
+
+def _docker():
+    from rebel.docker import Docker, DockerConfig
+
+    return Docker(DockerConfig.load())
+
+
+def cmd_platform_add(db: Database, args) -> int:
+    db.add_platform(Platform(
+        name=args.name, base_image=args.image, arch=args.arch, os=args.os, os_version=args.os_version,
+        r_version=args.r_version, cran_repo=args.cran_repo, bioc_version=args.bioc_version,
+    ))
+    _print([p.__dict__ for p in db.platforms()])
+    return 0
+
+
+def cmd_index_update(db: Database, args) -> int:
+    from rebel.sources.cran import fetch_index, read_index
+
+    platform = db.get_platform(args.platform)
+    for eco, repo in platform.repositories:
+        added = db.add_package_versions(read_index(fetch_index(repo), eco, repo))
+        print(f"{repo}: {added} new package versions")
+    return 0
+
+
+def cmd_resolve(db: Database, args) -> int:
+    plan = _plan(db, args, getattr(args, "offline", False))
+    if getattr(args, "json", False):
+        from rebel.builder import make_recipe, plan_json
+
+        _print(plan_json(plan, make_recipe(db, plan)))
+    else:
+        print(f"{len(plan.packages)} R packages in {len(plan.waves)} waves; ok={plan.ok}")
+        for p in plan.packages:
+            print(f"  {p.name} {p.version} [{p.ecosystem.value}]")
+        for name, by in plan.missing.items():
+            print(f"MISSING {name} (required by {', '.join(by) or 'request'})")
+        for c in plan.conflicts:
+            print(f"CONFLICT {c}")
+    return 0 if plan.ok else 1
+
+
+def cmd_try(db: Database, args) -> int:
+    from rebel.explore import Explorer
+
+    plan = _plan(db, args)
+    if not plan.ok:
+        return cmd_resolve(db, args)
+    ex = Explorer(db, _docker(), plan.platform, plan, jobs=args.jobs)
+    if args.discard:
+        ex.discard()
+        print(f"removed {ex.container}")
+        return 0
+    report = ex.run()
+    print(f"container {ex.container}: {len(report.installed)} installed in this run, done={report.done}")
+    for name, cls in report.failed.items():
+        print(f"\n===== FAILED {name} [{cls}]\n{report.logs[name][-3000:]}")
+    return 0 if report.done else 1
+
+
+def cmd_fix(db: Database, args) -> int:
+    from rebel.explore import Explorer
+
+    plan = _plan(db, args)
+    Explorer(db, _docker(), plan.platform, plan).fix(args.for_package, args.apt)
+    print(f"{args.for_package}: added {' '.join(args.apt)}; run 'rebel try' again")
+    return 0
+
+
+def cmd_verify(db: Database, args) -> int:
+    from rebel.verify import verify
+
+    plan = _plan(db, args)
+    if not plan.ok:
+        return cmd_resolve(db, args)
+    res = verify(db, _docker(), plan, keep=args.keep)
+    print(f"verify test #{res.test_id}: {res.status.value} in {res.duration_s / 60:.1f} min; "
+          f"{len(res.manifest['r'])} R packages, {len(res.manifest['apt'])} apt packages in the image")
+    if res.status.value != "ok":
+        print(res.log_tail)
+    return 0 if res.status.value == "ok" else 1
+
+
+def cmd_build(db: Database, args) -> int:
+    from rebel.builder import build_context
+
+    plan = _plan(db, args)
+    if not plan.ok and not args.force:
+        return cmd_resolve(db, args)
+    build_context(db, plan, Path(args.out), fetch=args.fetch)
+    print(f"build context written to {args.out}")
+    return 0
+
+
+def cmd_export(db: Database, args) -> int:
+    from rebel.export import export
+
+    _print(export(db, Path(args.out))["counts"])
+    return 0
+
+
+def cmd_contents_fetch(db: Database, args) -> int:
+    from rebel import contents
+
+    files = contents.download_contents(args.suite, args.arch, Path(args.cache))
+    index = contents.build_index(files)
+    contents.save_index(index, Path(args.out))
+    print(f"{args.out}: " + ", ".join(f"{len(v)} {k}" for k, v in index.items()))
+    return 0
+
+
+def cmd_contents_explain(db: Database, args) -> int:
+    from rebel.contents import FileIndex
+
+    text = Path(args.log).read_text() if args.log else sys.stdin.read()
+    _print(FileIndex.load(Path(args.index)).explain(text))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="rebel", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"rebel {__version__}")
+    p.add_argument("--db", default="rebel.sqlite")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    pl = sub.add_parser("platform", help="build platforms").add_subparsers(dest="sub", required=True)
+    pa = pl.add_parser("add", help="add or replace a platform")
+    pa.add_argument("name")
+    pa.add_argument("--image", required=True)
+    pa.add_argument("--arch", default="amd64", choices=["amd64", "arm64"])
+    pa.add_argument("--os", default="ubuntu")
+    pa.add_argument("--os-version", default="24.04")
+    pa.add_argument("--r-version", required=True, help="the R version the distribution ships")
+    pa.add_argument("--cran-repo", required=True, help="dated CRAN snapshot URL (the scan date)")
+    pa.add_argument("--bioc-version", default="", help="Bioconductor release matching that R")
+    pa.set_defaults(func=cmd_platform_add)
+
+    ix = sub.add_parser("index", help="package indexes").add_subparsers(dest="sub", required=True)
+    iu = ix.add_parser("update", help="download the PACKAGES indexes of a platform")
+    iu.add_argument("platform")
+    iu.set_defaults(func=cmd_index_update)
+
+    def with_request(c):
+        c.add_argument("platform")
+        c.add_argument("packages", nargs="+", help="e.g. Seurat Signac bioc:DESeq2")
+        return c
+
+    r = with_request(sub.add_parser("resolve", help="compute the install plan"))
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--offline", action="store_true", help="do not read the CRAN archive")
+    r.set_defaults(func=cmd_resolve)
+
+    t = with_request(sub.add_parser("try", help="explore: install in a live container, stop on failures"))
+    t.add_argument("--jobs", type=int, default=4)
+    t.add_argument("--discard", action="store_true", help="remove the exploration container")
+    t.set_defaults(func=cmd_try)
+
+    f = with_request(sub.add_parser("fix", help="add apt packages as the fix for a failed package"))
+    f.add_argument("--for", dest="for_package", required=True)
+    f.add_argument("--apt", nargs="+", required=True)
+    f.set_defaults(func=cmd_fix)
+
+    v = with_request(sub.add_parser("verify", help="clean rebuild of the plan; stores the full manifest"))
+    v.add_argument("--keep", action="store_true", help="keep the container for inspection")
+    v.set_defaults(func=cmd_verify)
+
+    b = with_request(sub.add_parser("build", help="write a Docker build context"))
+    b.add_argument("--out", required=True)
+    b.add_argument("--fetch", action="store_true", help="put the R sources in the bundle (offline rebuild)")
+    b.add_argument("--force", action="store_true")
+    b.set_defaults(func=cmd_build)
+
+    e = sub.add_parser("export", help="write the database as JSON (GitHub Pages, Zenodo)")
+    e.add_argument("out")
+    e.set_defaults(func=cmd_export)
+
+    ct = sub.add_parser("contents", help="distribution file index (triage helper)")
+    ct = ct.add_subparsers(dest="sub", required=True)
+    cf = ct.add_parser("fetch", help="download Ubuntu Contents files and build the index")
+    cf.add_argument("--suite", default="noble")
+    cf.add_argument("--arch", default="amd64", choices=["amd64", "arm64"])
+    cf.add_argument("--cache", default=".rebel-cache")
+    cf.add_argument("--out", default="contents-noble-amd64.json.gz")
+    cf.set_defaults(func=cmd_contents_fetch)
+    ce = ct.add_parser("explain", help="which apt packages ship the files a log says are missing")
+    ce.add_argument("index")
+    ce.add_argument("--log")
+    ce.set_defaults(func=cmd_contents_explain)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    with Database(args.db) as db:
+        return args.func(db, args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

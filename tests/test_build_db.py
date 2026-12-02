@@ -1,0 +1,89 @@
+import json
+
+from conftest import PLATFORM, FakeArchive
+
+from rebel.baseline import BASELINE_APT, baseline_dockerfile, parse_manifest
+from rebel.builder import build_context, make_recipe
+from rebel.export import export
+from rebel.models import PackageSpec, Status
+from rebel.resolver import Resolver
+
+
+def _plan(db, *names):
+    return Resolver(db, FakeArchive()).resolve([PackageSpec.parse(n) for n in names], PLATFORM)
+
+
+def test_baseline_is_distribution_r():
+    df = baseline_dockerfile("ubuntu:24.04")
+    assert df.startswith("FROM ubuntu:24.04\n")
+    assert "r-base-core" in df and "r-recommended" not in df and "--no-install-recommends" in df
+
+
+def test_recipe_uses_recorded_build_requirements(db):
+    plan = _plan(db, "sf")
+    db.add_apt_requirement(PLATFORM.name, "units", "0.8-5", "libudunits2-dev", "build", "test")
+    recipe = make_recipe(db, plan)
+    assert recipe.apt[: len(BASELINE_APT)] == BASELINE_APT
+    assert "libudunits2-dev" in recipe.apt
+    lines = recipe.files["r-packages.txt"].splitlines()
+    wave, name, version, *urls = lines[-1].split()
+    assert (name, version) == ("sf", "1.0-19") and int(wave) == len(plan.waves)
+    assert urls[0].endswith("/snap/src/contrib/sf_1.0-19.tar.gz")
+    assert urls[-1].endswith("/Archive/sf/sf_1.0-19.tar.gz")
+
+
+def test_build_context(db, tmp_path):
+    plan = _plan(db, "SeuratObjectLike")
+    build_context(db, plan, tmp_path / "ctx")
+    df = (tmp_path / "ctx" / "Dockerfile").read_text()
+    assert "ARG BASE_IMAGE=ubuntu:24.04" in df and "FROM ${BASE_IMAGE}" in df
+    assert "R 4.3.3 from apt" in df
+    info = json.loads((tmp_path / "ctx" / "rebel-plan.json").read_text())
+    assert {"name": "Matrix", "version": "1.6-5"}.items() <= next(p for p in info["r_packages"] if p["name"] == "Matrix").items()
+
+
+def test_manifest_parsing():
+    text = "noise\n### apt\nlibc6\t2.39-0ubuntu8\nr-base-core\t4.3.3-2build2\n### r\nMatrix\t1.6-5\n" \
+           "### runtime\nsf\tlibgdal34t64\nsf\tlibgeos-c1t64\nsf\tlibgdal34t64\n"
+    m = parse_manifest(text)
+    assert m["apt"]["r-base-core"] == "4.3.3-2build2"
+    assert m["r"] == {"Matrix": "1.6-5"}
+    assert m["runtime"] == {"sf": ["libgdal34t64", "libgeos-c1t64"]}
+
+
+def test_tests_manifest_and_requirements(db):
+    db.add_apt_requirement(PLATFORM.name, "units", "0.8-5", "libudunits2-dev", "build", "fixed failure #1")
+    tid = db.record_test(PLATFORM.name, "verify", ["units"], Status.OK,
+                         r_packages={"units": "0.8-5", "Rcpp": "1.0.13"}, apt_packages={"libudunits2-dev": "2.2"})
+    db.confirm_build_requirements(PLATFORM.name, {"units": "0.8-5"}, tid)
+    db.add_apt_requirement(PLATFORM.name, "units", "0.8-5", "libudunits2-0", "runtime", "ldd", tid)
+    reqs = db.apt_requirements(PLATFORM.name, "units", "0.8-5")
+    assert {(r["apt"], r["kind"], r["test_id"]) for r in reqs} == {
+        ("libudunits2-dev", "build", tid), ("libudunits2-0", "runtime", tid)}
+    assert db.verified_packages(PLATFORM.name) == {"units": "0.8-5", "Rcpp": "1.0.13"}
+    assert db.test_manifest(tid)["apt"] == {"libudunits2-dev": "2.2"}
+
+
+def test_failures_are_recorded_and_fixed(db):
+    db.record_failure(PLATFORM.name, "units", "0.8-5", "configure_error", "udunits2.h not found")
+    db.mark_failure_fixed(PLATFORM.name, "units", "0.8-5", ["libudunits2-dev"])
+    row = db.conn.execute("SELECT fixed_by FROM failure").fetchone()
+    assert json.loads(row[0]) == ["libudunits2-dev"]
+
+
+def test_reimport_is_idempotent(db, cran_packages):
+    assert db.add_package_versions(cran_packages) == 0
+
+
+def test_export_for_the_web_page(db, tmp_path):
+    plan = _plan(db, "SeuratObjectLike")  # pulls Matrix 1.6-5 from the fake archive into the DB
+    assert plan.ok
+    m = export(db, tmp_path / "data")
+    idx = json.loads((tmp_path / "data" / PLATFORM.name / "index.json").read_text())
+    matrix_versions = [e[0] for e in idx["packages"]["Matrix"]]
+    assert "1.6-5" in matrix_versions and "1.7-6" in matrix_versions
+    ver, repo, path, deps = next(e for e in idx["packages"]["Matrix"] if e[0] == "1.6-5")
+    assert idx["repos"][repo][1].endswith("/Archive/Matrix") and ["R", ">=", "3.5.0"] in deps
+    recipe = json.loads((tmp_path / "data" / PLATFORM.name / "recipe.json").read_text())
+    assert recipe["baseline_apt"] == BASELINE_APT and "install_one" in recipe["install_r"]
+    assert m["counts"][PLATFORM.name]["packages"] == len(idx["packages"])

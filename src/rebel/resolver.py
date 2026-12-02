@@ -1,0 +1,173 @@
+"""Resolve a whole list of requested packages at once, deterministically.
+
+For each package name in the dependency closure, pick the newest candidate
+that satisfies (a) the R version of the platform and (b) every version
+constraint declared by the other selected packages. Picking a different
+version can change the constraints, so the closure is recomputed until the
+selection stops changing (a fixpoint). Same database + same request = same
+plan, always.
+
+No backtracking search over older versions of *already satisfied* packages:
+when no candidate fits, the conflict is reported with the packages that
+caused it. That is the honest answer for a request such as "Seurat with a
+Matrix that needs R 4.4 on R 4.3".
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from rebel import rversion
+from rebel.db import Database
+from rebel.models import Ecosystem, PackageSpec, PackageVersion, Platform, Requirement
+from rebel.sources.archive import CRAN_ARCHIVE
+from rebel.sources.cran import BASE_PACKAGES
+
+
+@dataclass
+class Conflict:
+    package: str
+    reason: str
+    required_by: list[str]
+
+    def __str__(self) -> str:
+        return f"{self.package}: {self.reason} (required by {', '.join(self.required_by) or 'request'})"
+
+
+@dataclass
+class Plan:
+    platform: Platform
+    request: list[str]
+    packages: list[PackageVersion] = field(default_factory=list)  # install order
+    waves: list[list[str]] = field(default_factory=list)  # packages installable in parallel
+    required_by: dict[str, list[str]] = field(default_factory=dict)
+    missing: dict[str, list[str]] = field(default_factory=dict)  # name -> required by
+    conflicts: list[Conflict] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing and not self.conflicts
+
+    @property
+    def versions(self) -> dict[str, str]:
+        return {p.name: p.version for p in self.packages}
+
+
+def _satisfies(pv: PackageVersion, reqs: list[Requirement], r_version: str) -> bool:
+    r = pv.r_requirement
+    if r and r_version and not rversion.satisfies(r_version, r.op, r.version):
+        return False
+    return all(rversion.satisfies(pv.version, q.op, q.version) for q in reqs)
+
+
+class Resolver:
+    def __init__(self, db: Database, archive=None, max_rounds: int = 25):
+        """``archive``: an object with ``walk(name, known)`` (``CranArchive``), or None
+        to resolve from the database only (offline)."""
+        self.db = db
+        self.archive = archive
+        self.max_rounds = max_rounds
+        self.archive_log: list[str] = []
+
+    def _from_archive(
+        self, name: str, cands: list[PackageVersion], reqs: list[Requirement], platform: Platform
+    ) -> PackageVersion | None:
+        """Walk back the CRAN archive until a version fits; store what was read."""
+        if self.archive is None or self.db.archive_walked(name):
+            return None
+        if not any(c.ecosystem is Ecosystem.CRAN for c in cands):
+            return None
+        known = {c.version for c in cands}
+        for pv in self.archive.walk(name, known):
+            self.db.add_package_versions([pv])
+            cands.append(pv)
+            if _satisfies(pv, reqs, platform.r_version):
+                self.archive_log.append(f"{name}: no current version fits, using archived {pv.version}")
+                return pv
+        self.db.set_archive_walked(name)
+        return None
+
+    def resolve(self, specs: list[PackageSpec], platform: Platform) -> Plan:
+        by_name: dict[str, list[PackageVersion]] = defaultdict(list)
+        for pv in self.db.candidates(platform, CRAN_ARCHIVE):
+            by_name[pv.name].append(pv)
+        for name in by_name:  # newest first; stable for equal versions (repo order)
+            by_name[name].sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
+        roots = {s.name: s for s in specs}
+
+        selected: dict[str, PackageVersion] = {}
+        known: dict[str, list[Requirement]] = defaultdict(list)  # constraints seen last round
+        plan = Plan(platform, [s.name for s in specs])
+        for _ in range(self.max_rounds):
+            plan.missing, plan.conflicts = {}, []
+            constraints: dict[str, list[Requirement]] = defaultdict(list)
+            required_by: dict[str, list[str]] = defaultdict(list)
+            new: dict[str, PackageVersion] = {}
+            queue = list(roots)
+            while queue:
+                name = queue.pop(0)
+                if name in new or name in BASE_PACKAGES or name in plan.missing:
+                    continue
+                cands = by_name.get(name, [])
+                if name in roots and roots[name].ecosystem is not None:
+                    cands = [c for c in cands if c.ecosystem is roots[name].ecosystem]
+                if not cands:
+                    plan.missing[name] = required_by[name]
+                    continue
+                fit = [c for c in cands if _satisfies(c, known[name], platform.r_version)]
+                if not fit and (old := self._from_archive(name, cands, known[name], platform)):
+                    cands.sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
+                    fit = [old]
+                prev = selected.get(name)
+                pick = prev if prev in fit else (fit[0] if fit else None)
+                if pick is None:
+                    plan.conflicts.append(self._explain(name, cands, known[name], required_by[name], platform))
+                    pick = cands[0]
+                new[name] = pick
+                for req in pick.runtime_deps:
+                    if req.name in BASE_PACKAGES:
+                        continue
+                    constraints[req.name].append(req)
+                    required_by[req.name].append(pick.name)
+                    queue.append(req.name)
+            plan.required_by = {k: sorted(set(v)) for k, v in required_by.items()}
+            stable = new == selected and constraints == known
+            selected, known = new, constraints
+            if stable:
+                break
+        plan.packages, plan.waves = topo_waves(selected)
+        return plan
+
+    @staticmethod
+    def _explain(name, cands, reqs, required_by, platform) -> Conflict:
+        r_reqs = [c.r_requirement for c in cands]
+        if platform.r_version and all(
+            r and not rversion.satisfies(platform.r_version, r.op, r.version) for r in r_reqs
+        ):
+            lowest = min(r_reqs, key=lambda r: rversion.parse_version(r.version))
+            reason = (f"every available version needs R {lowest.op} {lowest.version} or newer; "
+                      f"platform has R {platform.r_version}")
+        else:
+            wanted = ", ".join(f"{q.op} {q.version}" for q in reqs if q.op) or "any"
+            have = ", ".join(c.version for c in cands)
+            reason = f"no version satisfies [{wanted}] with R {platform.r_version}; available: {have}"
+        return Conflict(name, reason, sorted(set(required_by)))
+
+
+def topo_waves(selected: dict[str, PackageVersion]) -> tuple[list[PackageVersion], list[list[str]]]:
+    """Order packages so dependencies come first, grouped in parallel waves."""
+    deps = {
+        n: {r.name for r in pv.runtime_deps if r.name in selected and r.name != n}
+        for n, pv in selected.items()
+    }
+    done: set[str] = set()
+    waves: list[list[str]] = []
+    while len(done) < len(selected):
+        wave = sorted(n for n in selected if n not in done and deps[n] <= done)
+        if not wave:  # dependency cycle (should not happen on CRAN): break it deterministically
+            wave = [sorted(n for n in selected if n not in done)[0]]
+        waves.append(wave)
+        done.update(wave)
+    order = [selected[n] for w in waves for n in w]
+    return order, waves
