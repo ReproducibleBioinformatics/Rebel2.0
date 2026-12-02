@@ -22,6 +22,9 @@ R exactly as `apt` ships it, nothing upgraded.
 | Fix (apt) | `libcurl4-openssl-dev`, `libssl-dev` | same |
 | Clean verified build | ✅ 12.9 min, 111 R + 258 apt packages | ✅ 11.9 min, 111 R + 249 apt packages |
 | Second independent build, same manifest? | ✅ 12.5 min — **identical**: same 111 R and 258 apt packages, same versions | — |
+| Offline bundle (`rebel build`) | 303 MB: 167 `.deb` + 111 R sources, written in < 2 min | OFF22_BUNDLE |
+| **`docker build --network none`** | ✅ 15 min (sharing the CPU with another job); manifest **identical** to the online builds | OFF22_BUILD |
+| Per-package isolation | 111/111 after triage; 3 hidden requirements found | ISO22 |
 
 Both images load Seurat and Signac and run a minimal Seurat workflow
 (`CreateSeuratObject` + `NormalizeData`).
@@ -54,6 +57,35 @@ distribution's R:
 So for more than a third of CRAN, "R from apt + install.packages" needs a
 version search that today is done by hand. REBEL does it from metadata,
 before installing anything.
+
+### Offline, always the same
+
+`rebel build` writes, by default, a context that needs **no network**:
+`FROM ubuntu@sha256:…` (base image pinned by digest), then only local
+files: the exact `.deb` files apt resolved on top of the base image, and the
+exact R source tarballs. A real `docker build --network none` of the
+Seurat + Signac context succeeded and produced the same manifest, package by
+package, as the two online builds. Because the `.deb` files travel with the
+recipe, apt mirrors dropping old versions, or packages being renamed in a later
+release, no longer matter for rebuilding.
+
+### Per-package attribution (isolation)
+
+A group build cannot tell which package needs what: once
+`libcurl4-openssl-dev` was added for `curl`, three more packages that also
+need it built silently. The isolation pass re-tests each package on the bare
+platform with only the requirements recorded for it and its dependency tree
+(dependencies copied pre-compiled, so each package is compiled once). On
+Ubuntu 24.04 it found exactly those three:
+
+| Package | Failure alone | Recorded fix |
+|---|---|---|
+| RCurl | `Cannot find curl-config` | `libcurl4-openssl-dev` |
+| Rhtslib | `fatal error: curl/curl.h` | `libcurl4-openssl-dev` |
+| Rsamtools | `cannot find -lcurl` | `libcurl4-openssl-dev` |
+
+After recording them, all 111 packages build alone. Asking the database for
+`RCurl` only now yields a correct recipe.
 
 ## What the database holds after the milestone
 
