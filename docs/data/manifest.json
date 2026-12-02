@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "rebel_version": "0.1.0.dev0",
+  "exported_at": "2026-12-02T19:18:38+00:00",
+  "counts": {
+    "ubuntu-22.04_R-4.1.2_amd64": {
+      "packages": 29256,
+      "package_versions": 29286,
+      "verified_packages": 0,
+      "tests": 0,
+      "failures": 0
+    },
+    "ubuntu-24.04_R-4.3.3_amd64": {
+      "packages": 29453,
+      "package_versions": 29483,
+      "verified_packages": 0,
+      "tests": 0,
+      "failures": 2
+    }
+  },
+  "sha256": {
+    "platforms.json": "25be39af5f72879833ada82e30c18c33db43a2bdf8c50219750f6aaaa7e1ef76",
+    "ubuntu-22.04_R-4.1.2_amd64/index.json": "384500330abb9c872accc63fde47b3faba66cbbdeae60e37f444071774b9f26b",
+    "ubuntu-22.04_R-4.1.2_amd64/knowledge.json": "b6b724250fdc953dbe066c7ee138178251ace06174513deed34139b6ed65c96a",
+    "ubuntu-22.04_R-4.1.2_amd64/recipe.json": "5197710c3291c74f563b03345a37255a1e0ce93b54a47a8706a616760cb50bfa",
+    "ubuntu-24.04_R-4.3.3_amd64/index.json": "e72d3263e8015ad7850e4769c2932a734d0e71449b5273850a2da248151f7c10",
+    "ubuntu-24.04_R-4.3.3_amd64/knowledge.json": "580fb389de829495fe2980075144dd92ad26c5e4baefc3cbfb877b8bcd203398",
+    "ubuntu-24.04_R-4.3.3_amd64/recipe.json": "d929bf24a5f688d52f15631f777ca05dae041f90bc4d43e4a507758e32d619a5"
+  }
+}
