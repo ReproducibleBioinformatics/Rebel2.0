@@ -28,7 +28,7 @@ from pathlib import Path
 
 from rebel.models import Ecosystem, PackageVersion, Platform, Requirement, Status
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -64,7 +64,7 @@ CREATE INDEX IF NOT EXISTS package_version_name ON package_version (name);
 CREATE TABLE IF NOT EXISTS install_test (
     id          INTEGER PRIMARY KEY,
     platform    TEXT NOT NULL REFERENCES platform(name),
-    kind        TEXT NOT NULL CHECK (kind IN ('explore', 'verify')),
+    kind        TEXT NOT NULL CHECK (kind IN ('explore', 'verify', 'isolate')),
     targets     TEXT NOT NULL,             -- JSON list of requested package names
     status      TEXT NOT NULL CHECK (status IN ('ok', 'failed')),
     duration_s  REAL NOT NULL DEFAULT 0,
@@ -96,6 +96,20 @@ CREATE TABLE IF NOT EXISTS apt_requirement (
     evidence     TEXT NOT NULL DEFAULT '',
     test_id      INTEGER REFERENCES install_test(id),  -- verify test that confirmed it
     PRIMARY KEY (platform, package, version, apt, kind)
+);
+
+-- What a package needs, as files: stable across distribution releases, while
+-- apt package names are not (libcurl4 -> libcurl4t64, libicu70 -> libicu74).
+-- kind: header (curl/curl.h), pkgconfig (libcurl), program (cmake), soname (libcurl.so.4)
+CREATE TABLE IF NOT EXISTS file_requirement (
+    platform  TEXT NOT NULL REFERENCES platform(name),
+    package   TEXT NOT NULL,
+    version   TEXT NOT NULL,
+    kind      TEXT NOT NULL CHECK (kind IN ('header', 'pkgconfig', 'program', 'soname')),
+    name      TEXT NOT NULL,
+    apt       TEXT NOT NULL DEFAULT '',   -- the package that provided it on this platform
+    test_id   INTEGER REFERENCES install_test(id),
+    PRIMARY KEY (platform, package, version, kind, name)
 );
 
 CREATE TABLE IF NOT EXISTS failure (
@@ -133,11 +147,51 @@ class Database:
 
     def init(self) -> None:
         with self.conn:
+            self._migrate()
             self.conn.executescript(SCHEMA)
             self.conn.execute(
                 "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
             )
+
+    def _migrate(self) -> None:
+        """Bring an older database file to the current schema."""
+        row = None
+        try:
+            row = self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        except sqlite3.OperationalError:
+            return  # empty file
+        version = int(row[0]) if row else SCHEMA_VERSION
+        if version < 3:  # widen the CHECK on install_test.kind (SQLite needs a table rebuild)
+            self.conn.execute("PRAGMA foreign_keys = OFF")
+            self.conn.execute("ALTER TABLE install_test RENAME TO install_test_v2")
+            self.conn.executescript(SCHEMA)
+            self.conn.execute("INSERT INTO install_test SELECT * FROM install_test_v2")
+            self.conn.execute("DROP TABLE install_test_v2")
+            self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
+
+    def add_file_requirement(
+        self, platform: str, package: str, version: str, kind: str, name: str,
+        apt: str = "", test_id: int | None = None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO file_requirement (platform, package, version, kind, name, apt, test_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (platform, package, version, kind, name) DO UPDATE SET
+                     apt = CASE WHEN excluded.apt != '' THEN excluded.apt ELSE file_requirement.apt END,
+                     test_id = COALESCE(excluded.test_id, file_requirement.test_id)""",
+                (platform, package, version, kind, name, apt, test_id),
+            )
+
+    def file_requirements(self, platform: str, package: str, version: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT kind, name, apt, test_id FROM file_requirement "
+            "WHERE platform = ? AND package = ? AND version = ? ORDER BY kind, name",
+            (platform, package, version),
+        )
+        return [dict(r) for r in rows]
 
     def close(self) -> None:
         self.conn.close()

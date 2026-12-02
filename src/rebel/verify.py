@@ -31,6 +31,7 @@ class VerifyResult:
     duration_s: float
     manifest: dict
     log_tail: str
+    container: str = ""  # set when keep=True
 
 
 def _write_files(files: dict[str, str]) -> str:
@@ -67,9 +68,10 @@ def verify(db: Database, docker: Docker, plan: Plan, keep: bool = False) -> Veri
     )
     if ok:
         db.confirm_build_requirements(plan.platform.name, plan.versions, test_id)
-        for pkg, owners in manifest["runtime"].items():
+        for pkg, links in manifest["runtime"].items():
             version = manifest["r"].get(pkg)
-            for apt in owners:
+            for soname, apt in links:
                 db.add_apt_requirement(plan.platform.name, pkg, version, apt, "runtime",
-                                       evidence="ldd on the package's shared objects", test_id=test_id)
-    return VerifyResult(test_id, status, duration, manifest, failures.tail(log, 120))
+                                       evidence=f"links {soname}", test_id=test_id)
+                db.add_file_requirement(plan.platform.name, pkg, version, "soname", soname, apt, test_id)
+    return VerifyResult(test_id, status, duration, manifest, failures.tail(log, 120), name if keep else "")

@@ -156,7 +156,12 @@ function renderDb(name) {
 
 async function init() {
   [platforms, manifest] = await Promise.all([getJSON("data/platforms.json"), getJSON("data/manifest.json")]);
+  // Newest OS first; the default is the platform with the most verified packages.
+  platforms.sort((a, b) => compareVersions(b.os_version, a.os_version));
+  const best = platforms.reduce((a, b) =>
+    (manifest.counts[b.name]?.verified_packages || 0) > (manifest.counts[a.name]?.verified_packages || 0) ? b : a);
   $("platform").innerHTML = platforms.map((p) => `<option value="${esc(p.name)}">${esc(platformLabel(p))}</option>`).join("");
+  $("platform").value = best.name;
   const showInfo = () => {
     const p = platforms.find((x) => x.name === $("platform").value);
     $("platform-info").textContent = `CRAN snapshot: ${p.cran_repo} · base image ${p.base_image}`;

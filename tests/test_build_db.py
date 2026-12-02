@@ -44,11 +44,11 @@ def test_build_context(db, tmp_path):
 
 def test_manifest_parsing():
     text = "noise\n### apt\nlibc6\t2.39-0ubuntu8\nr-base-core\t4.3.3-2build2\n### r\nMatrix\t1.6-5\n" \
-           "### runtime\nsf\tlibgdal34t64\nsf\tlibgeos-c1t64\nsf\tlibgdal34t64\n"
+           "### runtime\nsf\tlibgdal.so.34\tlibgdal34t64\nsf\tlibgeos_c.so.1\tlibgeos-c1t64\nsf\tlibgdal.so.34\tlibgdal34t64\n"
     m = parse_manifest(text)
     assert m["apt"]["r-base-core"] == "4.3.3-2build2"
     assert m["r"] == {"Matrix": "1.6-5"}
-    assert m["runtime"] == {"sf": ["libgdal34t64", "libgeos-c1t64"]}
+    assert m["runtime"] == {"sf": [["libgdal.so.34", "libgdal34t64"], ["libgeos_c.so.1", "libgeos-c1t64"]]}
 
 
 def test_tests_manifest_and_requirements(db):
@@ -87,3 +87,19 @@ def test_export_for_the_web_page(db, tmp_path):
     recipe = json.loads((tmp_path / "data" / PLATFORM.name / "recipe.json").read_text())
     assert recipe["baseline_apt"] == BASELINE_APT and "install_one" in recipe["install_r"]
     assert m["counts"][PLATFORM.name]["packages"] == len(idx["packages"])
+
+
+def test_isolation_requirements_come_from_package_and_its_tree(db):
+    from rebel.isolate import Isolator, closure
+
+    plan = _plan(db, "sf")
+    assert closure("units", plan) == ["Rcpp"]
+    assert "units" in closure("sf", plan) and "sf" not in closure("sf", plan)
+    db.add_apt_requirement(PLATFORM.name, "units", "0.8-5", "libudunits2-dev", "build")
+    db.add_apt_requirement(PLATFORM.name, "units", "0.8-5", "libudunits2-0", "runtime")
+    db.add_apt_requirement(PLATFORM.name, "sf", "1.0-19", "libgdal-dev", "build")
+    iso = Isolator(db, docker=None, plan=plan)
+    # sf: its own build requirement + build and run-time requirements of its tree
+    assert iso.apt_for("sf") == ["libgdal-dev", "libudunits2-0", "libudunits2-dev"]
+    # Rcpp knows nothing about units' needs
+    assert iso.apt_for("Rcpp") == []

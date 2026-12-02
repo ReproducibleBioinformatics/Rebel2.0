@@ -1,0 +1,132 @@
+# Results and feasibility (prototype, December 2026)
+
+> Exploratory measurements made with the AI-generated prototype in this
+> repository (see the README). Numbers come from one 4-core / 16 GB cloud
+> machine and Docker; they are meant to size the real project, not to be
+> quoted as benchmarks.
+
+## Milestone: Seurat + Signac on the distribution's R
+
+Request: **Seurat + Signac**, latest versions on CRAN (snapshot 2026-12-01),
+R exactly as `apt` ships it, nothing upgraded.
+
+| | Ubuntu 24.04 (amd64) | Ubuntu 22.04 (amd64) |
+|---|---|---|
+| R from apt | 4.3.3 | 4.1.2 |
+| Bioconductor release for that R | 3.18 | 3.14 |
+| Seurat / Signac / SeuratObject | 6.0.1 / 1.17.1 / 5.4.0 | 6.0.1 / 1.17.1 / 5.4.0 |
+| R packages in the plan | 111 (70 compiled) | 111 |
+| Resolution time | ~5 s (first time, archive walk included); 6 ms in the browser | ~1 s |
+| Taken from the CRAN archive | Matrix 1.6-5, MASS 7.3-60.0.1 | Matrix 1.6-5, MASS 7.3-60.0.1, S7 0.2.2 |
+| Install failures during exploration | 2 (`curl`, `openssl`) | 2 (`curl`, `openssl`) |
+| Fix (apt) | `libcurl4-openssl-dev`, `libssl-dev` | same |
+| Clean verified build | ✅ 12.9 min, 111 R + 258 apt packages | VERIFY22 |
+| Second independent build, same manifest? | REPRO24 | — |
+
+Both images load Seurat and Signac and run a minimal Seurat workflow
+(`CreateSeuratObject` + `NormalizeData`).
+
+### The Matrix case, measured
+
+* Today's CRAN offers only Matrix 1.7-6, built for R ≥ 4.4 (and R ≥ 4.7).
+  On the R that Ubuntu ships, `install.packages("Seurat")` cannot get a
+  Matrix that satisfies SeuratObject (`Matrix >= 1.6-4`).
+* REBEL keeps R fixed and walks the CRAN archive newest-first, reading the
+  `DESCRIPTION` of each tarball: 1.7-5, ... down to **1.6-5**, the first
+  that fits R and every constraint. Same for MASS.
+* **Cross-check:** Ubuntu 24.04 itself packages `r-cran-matrix 1.6-5` and
+  `r-cran-mass 7.3-60.0.1` — exactly the versions REBEL derived from
+  dependency metadata alone.
+* On Ubuntu 22.04 the distribution's `r-cran-matrix` is 1.4-0, too old for
+  SeuratObject: the classic dead end. REBEL picks 1.6-5 from the archive.
+
+### How common is it?
+
+Over the whole CRAN index (25,892 packages, latest versions), with the
+distribution's R:
+
+| | Ubuntu 24.04 / R 4.3.3 | Ubuntu 22.04 / R 4.1.2 |
+|---|---|---|
+| Current version itself needs a newer R | 393 (1.5%) | 1,437 (5.5%) |
+| **Some package in the dependency tree needs a newer R** | **9,568 (37.0%)** | **13,244 (51.2%)** |
+| Most frequent culprits (direct) | MASS, Matrix, mgcv, rms, gsl | MASS, Matrix, readxl, mgcv, Hmisc |
+
+So for more than a third of CRAN, "R from apt + install.packages" needs a
+version search that today is done by hand. REBEL does it from metadata,
+before installing anything.
+
+## What the database holds after the milestone
+
+* every package version visible from each platform (CRAN snapshot + Bioc
+  release) with its declared dependencies, plus archived versions read on
+  demand;
+* for each verified build: the complete manifest (every apt and R package
+  with exact version) and the Dockerfile that produced it;
+* per R package and platform: build requirements (shown by a failure fixed
+  by adding the apt package) and run-time requirements (ELF `NEEDED` of its
+  shared objects → owning apt package), e.g. `curl → libcurl4t64`,
+  `Rsamtools → zlib1g, libbz2-1.0, liblzma5, libcurl4t64`, `stringi → libicu74`;
+* the triage log of every failure and its fix.
+
+## Feasibility
+
+### What worked better than expected
+
+* **Determinism.** Same database + same request = same plan, in Python and
+  in the browser (verified identical on both platforms).
+* **Version search from metadata** solves the most common real-world failure
+  without touching R, and agrees with the distribution's own choices.
+* **Few system-dependency failures** for this request: `r-base-dev` already
+  brings many headers; the two missing ones were found exactly by a file
+  lookup in Ubuntu's `Contents` index (no guessing).
+* **Build cost is moderate when packages are built in dependency order**
+  inside one container: 111 packages in ~13 minutes on 4 cores.
+
+### Where the real effort is
+
+1. **Full scan cost.** REBEL 1.0 needed ~2 weeks for 1,000 packages because
+   every test reinstalled the whole dependency tree in a fresh container.
+   Building in topological order and reusing what is installed (the way a
+   distribution build farm works) changes the order of magnitude. Rough
+   estimate from this run (~28 core-seconds per package for a heavy,
+   compiled-heavy tree): all of CRAN ≈ 150–250 core-hours per platform,
+   i.e. 1–2 days on a 4-core machine, a few hours on 32 cores; Bioconductor
+   software adds ~10%. Two architectures × two Ubuntu releases is a matter of
+   days on the two machines planned in the budget, not months. *To be
+   confirmed with a real full run.*
+2. **Attribution of build requirements.** In a shared build, a library added
+   for package A hides the same need of package B. Planned remedy: a second,
+   per-package pass that installs each package with only its recorded
+   requirements on top of cached dependencies (≈ doubles the cost).
+3. **Triage.** REBEL 1.0 saw 33% failures on random CRAN packages. Failures
+   cluster: one missing library explains many packages, and missing
+   headers / pkg-config modules / programs map deterministically to apt
+   packages through the distribution file index. What remains (configure
+   scripts with custom checks, network access during build, broken
+   packages) needs an agent or a person; their proposals only count once a
+   test passes.
+4. **Undeclared incompatibilities.** CRAN constraints are lower bounds. An
+   older package can break with a newer dependency without saying so; only
+   group builds reveal it. Groups are tested on demand (when someone asks)
+   and cached, not enumerated.
+5. **Keeping it alive.** Re-scan only what changed between CRAN snapshots;
+   pin apt with `snapshot.ubuntu.com` (not tested here) so old recipes keep
+   building; Bioconductor is frozen per release, which helps.
+
+### Alternatives considered
+
+| Option | Verdict |
+|---|---|
+| Ship the image tarball | Reproducible, but opaque and does not help anyone *build* a new environment. Complementary, not a replacement. |
+| r2u / Posit binaries | Fast, apt-resolved; tied to CRAN's own (latest) R builds, not to "the R your distribution ships". Useful as a source of binaries later. |
+| conda-forge / pixi | One solver for R + system libraries, but incomplete Bioconductor coverage and the stability issues noted in the proposal. |
+| Nix / Guix | Fully deterministic trees down to libc — the closest to the vision — but a different ecosystem from the Ubuntu + Docker setups users actually run. |
+
+### Open questions for the real implementation
+
+* Per-package licence data (already captured from `DESCRIPTION`, not yet
+  analysed).
+* Python (PyPI) with the same model; the first prototype iteration had a
+  PyPI scanner.
+* arm64 runs (needs the second machine).
+* Database release format and cadence (Zenodo).

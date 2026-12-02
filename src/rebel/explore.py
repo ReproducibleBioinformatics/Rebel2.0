@@ -118,13 +118,29 @@ class Explorer:
         pv = next(p for p in self.plan.packages if p.name == package)
         self.ensure_container()
         self.install_apt(apt)
-        for a in apt:
-            self.db.add_apt_requirement(
-                self.platform.name, pv.name, pv.version, a, "build",
-                evidence="added during exploration after an install failure",
-            )
-        self.db.mark_failure_fixed(self.platform.name, pv.name, pv.version, apt)
+        record_fix(self.db, self.platform.name, pv, apt, "exploration")
         self.docker.exec(self.container, f"rm -f /rebel/status/{package}")
 
     def discard(self) -> None:
         self.docker.remove(self.container)
+
+
+FILE_KINDS = {"h": "header", "pc": "pkgconfig", "bin": "program"}
+
+
+def record_fix(db: Database, platform: str, pv, apt: list[str], where: str) -> None:
+    """Store a triage decision: build requirements, plus the missing files the
+    failure log names (the release-independent form of the same need)."""
+    from rebel.contents import missing_items
+
+    for a in apt:
+        db.add_apt_requirement(platform, pv.name, pv.version, a, "build",
+                               evidence=f"added during {where} after an install failure")
+    row = db.conn.execute(
+        "SELECT log_tail FROM failure WHERE platform = ? AND package = ? AND version = ? ORDER BY id DESC LIMIT 1",
+        (platform, pv.name, pv.version),
+    ).fetchone()
+    for kind, name in missing_items(row[0] if row else ""):
+        db.add_file_requirement(platform, pv.name, pv.version, FILE_KINDS[kind], name,
+                                apt[0] if len(apt) == 1 else "")
+    db.mark_failure_fixed(platform, pv.name, pv.version, apt)

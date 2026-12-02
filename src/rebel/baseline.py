@@ -75,15 +75,19 @@ dpkg-query -W -f='${Package}\t${Version}\n'
 echo '### r'
 Rscript -e 'ip <- installed.packages(lib.loc = .libPaths()[1]); for (i in seq_len(nrow(ip))) cat(ip[i, "Package"], "\t", ip[i, "Version"], "\n", sep = "")'
 echo '### runtime'
+# Only DIRECT dependencies (ELF NEEDED entries) of each package's shared objects;
+# libraries owned by R itself or by the C runtime are not package-specific.
 lib=$(Rscript -e 'cat(.libPaths()[1])')
 for so in "$lib"/*/libs/*.so; do
   [ -e "$so" ] || continue
   pkg=$(basename "$(dirname "$(dirname "$so")")")
-  ldd "$so" | awk '/=> \//{print $3}' | while read -r dep; do
-    real=$(readlink -f "$dep")
-    owner=$(dpkg -S "$real" 2>/dev/null || dpkg -S "$dep" 2>/dev/null | head -1)
+  needed=$(readelf -d "$so" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
+  ldd "$so" | awk '/=> \//{print $1, $3}' | while read -r soname path; do
+    case " $(echo $needed) " in *" $soname "*) ;; *) continue ;; esac
+    owner=$(dpkg -S "$(readlink -f "$path")" 2>/dev/null || dpkg -S "$path" 2>/dev/null)
     owner=${owner%%:*}
-    [ -n "$owner" ] && printf '%s\t%s\n' "$pkg" "$owner"
+    case "$owner" in ""|r-base-core|libc6|libgcc-s1|libstdc++6) continue ;; esac
+    printf '%s\t%s\t%s\n' "$pkg" "$soname" "$owner"
   done
 done | sort -u
 """
@@ -99,10 +103,12 @@ def parse_manifest(text: str) -> dict:
             continue
         if section is None or "\t" not in line:
             continue
-        a, b = line.split("\t", 1)
-        if section == "runtime":
-            out["runtime"].setdefault(a.strip(), set()).add(b.strip())
-        elif section in ("apt", "r"):
-            out[section][a.strip()] = b.strip()
-    out["runtime"] = {k: sorted(v) for k, v in out["runtime"].items()}
+        parts = [x.strip() for x in line.split("\t")]
+        if section == "runtime" and len(parts) == 3:
+            pkg, soname, owner = parts
+            out["runtime"].setdefault(pkg, set()).add((soname, owner))
+        elif section in ("apt", "r") and len(parts) == 2:
+            out[section][parts[0]] = parts[1]
+    # runtime: {R package: [[soname, apt package], ...]}
+    out["runtime"] = {k: [list(x) for x in sorted(v)] for k, v in out["runtime"].items()}
     return out

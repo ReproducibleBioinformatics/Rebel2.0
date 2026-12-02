@@ -102,12 +102,33 @@ def cmd_try(db: Database, args) -> int:
 
 
 def cmd_fix(db: Database, args) -> int:
-    from rebel.explore import Explorer
+    from rebel.explore import Explorer, record_fix
 
     plan = _plan(db, args)
+    if args.isolated:  # no live container: only the knowledge is recorded
+        pv = next(p for p in plan.packages if p.name == args.for_package)
+        record_fix(db, plan.platform.name, pv, args.apt, "isolation")
+        print(f"{args.for_package}: recorded {' '.join(args.apt)}; run 'rebel isolate --only {args.for_package}'")
+        return 0
     Explorer(db, _docker(), plan.platform, plan).fix(args.for_package, args.apt)
     print(f"{args.for_package}: added {' '.join(args.apt)}; run 'rebel try' again")
     return 0
+
+
+def cmd_isolate(db: Database, args) -> int:
+    from rebel.isolate import Isolator
+
+    plan = _plan(db, args)
+    if not plan.ok:
+        return cmd_resolve(db, args)
+    workdir = Path(args.workdir) / plan.platform.name if args.workdir else None
+    iso = Isolator(db, _docker(), plan, jobs=args.jobs, workdir=workdir)
+    report = iso.run(only=args.only or None, reuse_library=bool(args.only))
+    print(f"isolation: {len(report.ok)} ok, {len(report.failed)} failed"
+          + (f" (library from verify test #{report.test_id})" if report.test_id else ""))
+    for name, cls in report.failed.items():
+        print(f"\n===== FAILED {name} [{cls}]\n{report.logs[name][-3000:]}")
+    return 0 if not report.failed else 1
 
 
 def cmd_verify(db: Database, args) -> int:
@@ -202,7 +223,14 @@ def build_parser() -> argparse.ArgumentParser:
     f = with_request(sub.add_parser("fix", help="add apt packages as the fix for a failed package"))
     f.add_argument("--for", dest="for_package", required=True)
     f.add_argument("--apt", nargs="+", required=True)
+    f.add_argument("--isolated", action="store_true", help="record a fix found by 'rebel isolate'")
     f.set_defaults(func=cmd_fix)
+
+    i = with_request(sub.add_parser("isolate", help="per-package attribution of build requirements"))
+    i.add_argument("--jobs", type=int, default=4)
+    i.add_argument("--only", nargs="+", help="re-test these packages, reusing the library of the last run")
+    i.add_argument("--workdir", default=".rebel-cache/isolate", help="where the compiled library is kept")
+    i.set_defaults(func=cmd_isolate)
 
     v = with_request(sub.add_parser("verify", help="clean rebuild of the plan; stores the full manifest"))
     v.add_argument("--keep", action="store_true", help="keep the container for inspection")
