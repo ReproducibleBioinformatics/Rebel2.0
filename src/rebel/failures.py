@@ -14,7 +14,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     ("missing_header", re.compile(r"fatal error: [^\s:]+\.h(?:pp)?: No such file or directory")),
     ("missing_pkgconfig", re.compile(r"Package '?[\w.+-]+'? was not found in the pkg-config search path|No package '[\w.+-]+' found|Dependency '?[\w.+-]+'? is required but not found")),
     ("missing_library", re.compile(r"cannot find -l[\w.+-]+|error while loading shared libraries")),
-    ("missing_program", re.compile(r"(?:command not found|not found in PATH|Cannot find [\w.-]+ executable)", re.I)),
+    ("missing_program", re.compile(r"(?:command not found|not found in PATH|Cannot find [\w.-]+ executable|Cannot find [\w.+-]+-config\b)", re.I)),
     ("configure_error", re.compile(r"configure: error:")),
     ("dependency_unavailable", re.compile(r"dependenc(?:y|ies) .* (?:is|are) not available|package '[\w.]+' is not available", re.I)),
     ("network", re.compile(r"Could not resolve host|Temporary failure in name resolution|cannot open URL|Connection (?:refused|timed out)", re.I)),

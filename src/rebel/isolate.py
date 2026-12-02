@@ -25,6 +25,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -103,7 +104,12 @@ class Isolator:
             self.docker.remove(name)
         return res.test_id
 
-    def test_one(self, name: str, image: str, apt: list[str]) -> tuple[str, bool, str]:
+    def test_one(self, name: str, image: str, apt: list[str]) -> tuple[str, bool, str, float]:
+        start = time.monotonic()
+        name, ok, log = self._test_one(name, image, apt)
+        return name, ok, log, time.monotonic() - start
+
+    def _test_one(self, name: str, image: str, apt: list[str]) -> tuple[str, bool, str]:
         pv = next(p for p in self.plan.packages if p.name == name)
         deps = closure(name, self.plan)
         cname = f"rebel-iso-{uuid.uuid4().hex[:8]}"
@@ -140,11 +146,11 @@ class Isolator:
         names = only or [p.name for p in self.plan.packages]
         apt = {n: self.apt_for(n) for n in names}  # database reads stay in this thread
         with ThreadPoolExecutor(self.jobs) as pool:
-            for name, ok, log in pool.map(lambda n: self.test_one(n, image, apt[n]), names):
+            for name, ok, log, seconds in pool.map(lambda n: self.test_one(n, image, apt[n]), names):
                 pv = next(p for p in self.plan.packages if p.name == name)
                 # results are consumed here, in the main thread (sqlite connection)
                 tid = self.db.record_test(self.platform.name, "isolate", [name],
-                                          Status.OK if ok else Status.FAILED,
+                                          Status.OK if ok else Status.FAILED, duration_s=seconds,
                                           log_tail="" if ok else log, r_packages={name: pv.version})
                 if ok:
                     self.db.confirm_build_requirements(self.platform.name, {name: pv.version}, tid)
