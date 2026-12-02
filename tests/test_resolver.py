@@ -72,3 +72,37 @@ def test_resolution_is_deterministic(db):
     a = _resolve(db, "sf", "SeuratObjectLike", archive=FakeArchive())[1]
     b = _resolve(db, "SeuratObjectLike", "sf", archive=FakeArchive())[1]
     assert a.versions == b.versions and a.waves == b.waves
+
+
+def test_blocking_dependency_is_stepped_back(db):
+    """objLike 5.4.0 (current) needs Matrix >= 1.7-0, which no Matrix usable with
+    R 4.3.3 provides. The fix is an older objLike, not a conflict: walk objLike's
+    archive to the newest version whose own requirement on Matrix can be met."""
+    archive = FakeArchive()
+    r, plan = _resolve(db, "usesObjLike", archive=archive)
+    assert plan.ok, [str(c) for c in plan.conflicts]
+    assert plan.versions["objLike"] == "5.0.2"  # 5.1.0 still wants Matrix >= 1.7-0
+    assert plan.versions["Matrix"] == "1.6-5"
+    assert plan.versions["usesObjLike"] == "2.0.0"  # the requested package is untouched
+    assert [d.split(" (")[0] for d in plan.downgrades] == ["objLike: 5.4.0 -> 5.0.2"]
+    assert "Matrix >= 1.7-0" in plan.downgrades[0]
+    assert "objLike_4.1.0" not in archive.downloads  # stopped at the first version that works
+
+
+def test_requested_package_is_not_stepped_back_silently(db):
+    _, plan = _resolve(db, "objLike", archive=FakeArchive())
+    assert not plan.ok and not plan.downgrades
+    (c,) = plan.conflicts
+    assert c.package == "Matrix" and c.required_by == ["objLike"]
+    assert "requested objLike would need to go back to 5.0.2" in c.reason
+
+
+def test_step_back_respects_other_constraints_on_the_blocker(db):
+    """usesObjLike asks objLike >= 4.0.0: an objLike older than that is not an option."""
+    archive = FakeArchive()
+    archive.versions["objLike"] = [("5.1.0", "4.1", [("Matrix", ">=", "1.7-0")]),
+                                   ("3.9.0", "4.0", [("Matrix", ">=", "1.5-0")])]
+    _, plan = _resolve(db, "usesObjLike", archive=archive)
+    assert not plan.ok and not plan.downgrades
+    (c,) = [c for c in plan.conflicts if c.package == "Matrix"]
+    assert "no older objLike solves it (constraints on objLike: >= 4.0.0 from usesObjLike)" in c.reason

@@ -97,3 +97,12 @@ Imports: Matrix (>= 1.6-4)
 Package: wantsNewMatrix
 Version: 1.0
 Imports: Matrix (>= 1.7-0)
+
+Package: objLike
+Version: 5.4.0
+Depends: R (>= 4.1.0)
+Imports: Matrix (>= 1.7-0)
+
+Package: usesObjLike
+Version: 2.0.0
+Imports: objLike (>= 4.0.0)

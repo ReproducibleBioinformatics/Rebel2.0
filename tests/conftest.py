@@ -20,24 +20,32 @@ ARCHIVE = "https://cloud.r-project.org/src/contrib/Archive"
 
 
 class FakeArchive:
-    """CRAN archive with a few old Matrix versions, newest first."""
+    """CRAN archive: old versions per package, newest first.
+
+    Each entry: (version, minimum R, extra imports as (name, op, version)).
+    """
 
     def __init__(self):
         self.downloads: list[str] = []
         self.versions = {
-            "Matrix": [("1.7-5", "4.4"), ("1.7-0", "4.4"), ("1.6-5", "3.5.0"), ("1.6-4", "3.5.0")],
-            "MASS": [("7.3-60.2", "4.4.0"), ("7.3-60.0.1", "4.0")],
+            "Matrix": [("1.7-5", "4.4", [("lattice", "", "")]), ("1.7-0", "4.4", [("lattice", "", "")]),
+                       ("1.6-5", "3.5.0", [("lattice", "", "")]), ("1.6-4", "3.5.0", [("lattice", "", "")])],
+            "MASS": [("7.3-60.2", "4.4.0", []), ("7.3-60.0.1", "4.0", [])],
+            # The current objLike (index) needs Matrix >= 1.7-0; older ones asked for less.
+            "objLike": [("5.1.0", "4.1", [("Matrix", ">=", "1.7-0")]),
+                        ("5.0.2", "4.1", [("Matrix", ">=", "1.6-4")]),
+                        ("4.1.0", "4.0", [("Matrix", ">=", "1.5-0")])],
         }
 
     def walk(self, name, known=frozenset()):
-        for version, r in self.versions.get(name, []):
+        for version, r, imports in self.versions.get(name, []):
             if version in known:
                 continue
             self.downloads.append(f"{name}_{version}")
             yield PackageVersion(
                 Ecosystem.CRAN, name, version,
                 depends=[Requirement("R", ">=", r), Requirement("methods")],
-                imports=[Requirement("lattice")] if name == "Matrix" else [],
+                imports=[Requirement(*i) for i in imports],
                 repository=f"{ARCHIVE}/{name}",
             )
 
