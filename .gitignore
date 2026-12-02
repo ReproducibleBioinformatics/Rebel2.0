@@ -11,3 +11,6 @@ build/
 /bundle/
 .rebel-cache/
 contents-*.json.gz
+
+# The knowledge base itself is versioned (exploratory data, ~20 MB)
+!db/rebel.sqlite
