@@ -60,7 +60,7 @@ rm -rf src
 """
 
 
-OFFLINE_APT = "apt-get install -y -q --no-install-recommends /opt/rebel/deb/*.deb && rm -rf /opt/rebel/deb"
+OFFLINE_APT = "DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends /opt/rebel/deb/*.deb && rm -rf /opt/rebel/deb"
 
 
 @dataclass
