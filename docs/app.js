@@ -118,10 +118,12 @@ async function run() {
   $("packages").innerHTML = plan.packages.map((c, i) => {
     const apt = aptFor(data.knowledge, c);
     const isVerified = verified[c.name] === c.version;
+    const isIsolated = (data.knowledge.isolated_packages || {})[c.name] === c.version;
     const src = c.repository.includes("/Archive/") ? `<span class="badge archive">CRAN archive</span>` : esc(c.ecosystem);
     const sys = [...apt.build.map((r) => `${r.apt} <span class="muted">(build)</span>`), ...apt.runtime.map((r) => `${r.apt} <span class="muted">(runtime)</span>`)];
     return `<tr><td class="muted">${i + 1}</td><td class="mono">${esc(c.name)}</td><td class="mono">${esc(c.version)}</td><td>${src}</td>` +
-      `<td>${isVerified ? `<span class="badge ok">verified</span>` : `<span class="badge none">not tested</span>`}</td>` +
+      `<td>${isVerified ? `<span class="badge ok" title="installed in a verified clean build">in group</span>` : `<span class="badge none">not tested</span>`}` +
+      `${isIsolated ? ` <span class="badge ok" title="builds alone with only its recorded requirements">alone</span>` : ""}</td>` +
       `<td class="mono">${sys.join("<br>") || `<span class="muted">-</span>`}</td>` +
       `<td class="mono muted">${esc((plan.requiredBy.get(c.name) || ["(requested)"]).join(", "))}</td></tr>`;
   }).join("");

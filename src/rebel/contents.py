@@ -40,6 +40,7 @@ LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("h", re.compile(r"fatal error: ([\w./+-]+\.h(?:pp)?): No such file or directory")),
     ("bin", re.compile(r"(?:^|\s)([\w.+-]+): (?:command )?not found")),
     ("bin", re.compile(r"Program '?([\w.+-]+)'? not found")),
+    ("bin", re.compile(r"Cannot find ([\w.+-]+-config)\b")),
 ]
 
 

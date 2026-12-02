@@ -379,6 +379,19 @@ class Database:
         )
         return {r["name"]: r["version"] for r in rows}
 
+    def isolated_packages(self, platform: str) -> dict[str, str]:
+        """{name: version} of R packages whose latest isolation test passed."""
+        rows = self.conn.execute(
+            """SELECT r.name, r.version, t.status FROM test_r_package r
+               JOIN install_test t ON t.id = r.test_id
+               WHERE t.platform = ? AND t.kind = 'isolate' ORDER BY t.id""",
+            (platform,),
+        )
+        latest = {}
+        for r in rows:
+            latest[(r["name"], r["version"])] = r["status"]
+        return {n: v for (n, v), st in latest.items() if st == "ok"}
+
     def tests(self, platform: str | None = None) -> list[dict]:
         sql = "SELECT id, platform, kind, targets, status, duration_s, started_at FROM install_test"
         args: tuple = ()

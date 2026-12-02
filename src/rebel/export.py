@@ -68,6 +68,8 @@ def knowledge(db: Database, platform: str) -> dict:
         )
     tests = []
     for t in db.tests(platform):
+        if t["kind"] == "isolate":
+            continue  # summarised in isolated_packages
         entry = dict(t)
         if t["kind"] in ("verify", "verify-offline"):
             entry["manifest"] = db.test_manifest(t["id"])
@@ -84,6 +86,7 @@ def knowledge(db: Database, platform: str) -> dict:
     ]
     return {
         "verified_packages": db.verified_packages(platform),
+        "isolated_packages": db.isolated_packages(platform),
         "apt_requirements": reqs,
         "tests": tests,
         "failures": fails,

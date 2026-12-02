@@ -132,3 +132,10 @@ def test_offline_dockerfile_uses_only_local_files(db):
     df = render_dockerfile(make_recipe(db, plan, offline=True), plan, "ubuntu@sha256:abc")
     assert "FROM ubuntu@sha256:abc" in df
     assert "apt-get update" not in df and "COPY bundle/deb/" in df and "COPY bundle/r/" in df
+
+
+def test_isolated_packages_use_latest_result(db):
+    db.record_test(PLATFORM.name, "isolate", ["RCurl"], Status.FAILED, r_packages={"RCurl": "1.98"})
+    assert db.isolated_packages(PLATFORM.name) == {}
+    db.record_test(PLATFORM.name, "isolate", ["RCurl"], Status.OK, r_packages={"RCurl": "1.98"})
+    assert db.isolated_packages(PLATFORM.name) == {"RCurl": "1.98"}
