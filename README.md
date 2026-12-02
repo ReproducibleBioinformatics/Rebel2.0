@@ -10,6 +10,13 @@
 > will **rewrite all the code from scratch**, so that every line is written,
 > reviewed and fully controlled by a human. Use the ideas, the data and the
 > measurements; do not build on this code.
+>
+> In the terms of NLnet's
+> [Generative AI policy](https://nlnet.nl/foundation/policies/generativeAI/),
+> everything in this repository (code, documentation, web page, database) is
+> **pre-existing GenAI-generated content**, produced while the funding
+> application was under evaluation. Funded work will replace it with
+> human-written versions.
 
 ## The idea
 
