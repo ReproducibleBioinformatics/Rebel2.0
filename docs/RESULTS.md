@@ -23,7 +23,7 @@ R exactly as `apt` ships it, nothing upgraded.
 | Clean verified build | ✅ 12.9 min, 111 R + 258 apt packages | ✅ 11.9 min, 111 R + 249 apt packages |
 | Second independent build, same manifest? | ✅ 12.5 min — **identical**: same 111 R and 258 apt packages, same versions | — |
 | Offline bundle (`rebel build`) | 303 MB: 167 `.deb` + 111 R sources, written in < 2 min | 285 MB: 148 `.deb` + 111 R sources |
-| **`docker build --network none`** | ✅ 15 min (sharing the CPU with another job); manifest **identical** to the online builds | OFF22_BUILD |
+| **`docker build --network none`** | ✅ 15 min (sharing the CPU with another job); manifest **identical** to the online builds | ✅ 10.8 min with `rebel verify --offline` (container with `--network none`); manifest **identical** to the online build |
 | Per-package isolation | 111/111 after triage; 3 hidden requirements found | 111/111 after triage; the same 3 hidden requirements; 20 min including the group build |
 
 Both images load Seurat and Signac and run a minimal Seurat workflow
