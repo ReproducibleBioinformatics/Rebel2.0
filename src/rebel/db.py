@@ -164,10 +164,13 @@ class Database:
         version = int(row[0]) if row else SCHEMA_VERSION
         if version < 3:  # widen the CHECK on install_test.kind (SQLite needs a table rebuild)
             self.conn.execute("PRAGMA foreign_keys = OFF")
+            # Legacy mode: do NOT rewrite the REFERENCES of other tables to the renamed table.
+            self.conn.execute("PRAGMA legacy_alter_table = ON")
             self.conn.execute("ALTER TABLE install_test RENAME TO install_test_v2")
             self.conn.executescript(SCHEMA)
             self.conn.execute("INSERT INTO install_test SELECT * FROM install_test_v2")
             self.conn.execute("DROP TABLE install_test_v2")
+            self.conn.execute("PRAGMA legacy_alter_table = OFF")
             self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 

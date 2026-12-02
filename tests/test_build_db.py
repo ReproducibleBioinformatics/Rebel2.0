@@ -103,3 +103,23 @@ def test_isolation_requirements_come_from_package_and_its_tree(db):
     assert iso.apt_for("sf") == ["libgdal-dev", "libudunits2-0", "libudunits2-dev"]
     # Rcpp knows nothing about units' needs
     assert iso.apt_for("Rcpp") == []
+
+
+def test_migration_from_schema_v2_keeps_references(tmp_path):
+    import sqlite3
+
+    from rebel.db import SCHEMA, Database
+
+    path = tmp_path / "old.sqlite"
+    conn = sqlite3.connect(path)
+    v2 = SCHEMA.replace("'explore', 'verify', 'isolate'", "'explore', 'verify'")
+    conn.executescript(v2)
+    conn.execute("INSERT INTO meta VALUES ('schema_version', '2')")
+    conn.execute("INSERT INTO platform VALUES ('p', 'ubuntu:24.04', 'amd64', 'ubuntu', '24.04', '4.3.3', 'x', '3.18')")
+    conn.execute("INSERT INTO install_test (platform, kind, targets, status, started_at) VALUES ('p', 'verify', '[]', 'ok', 'now')")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    assert not db.conn.execute("SELECT name FROM sqlite_master WHERE sql LIKE '%install_test_v2%'").fetchall()
+    tid = db.record_test("p", "isolate", ["x"], Status.OK, r_packages={"x": "1"})
+    assert tid == 2 and db.test_manifest(tid)["r"] == {"x": "1"}
