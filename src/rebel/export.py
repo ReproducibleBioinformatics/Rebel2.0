@@ -69,7 +69,7 @@ def knowledge(db: Database, platform: str) -> dict:
     tests = []
     for t in db.tests(platform):
         entry = dict(t)
-        if t["kind"] == "verify":
+        if t["kind"] in ("verify", "verify-offline"):
             entry["manifest"] = db.test_manifest(t["id"])
             entry["dockerfile"] = db.conn.execute(
                 "SELECT dockerfile FROM install_test WHERE id = ?", (t["id"],)

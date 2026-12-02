@@ -11,9 +11,11 @@ Only a verify test confirms knowledge; exploration results are leads.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from rebel import failures
 from rebel.baseline import MANIFEST, parse_manifest
@@ -41,13 +43,31 @@ def _write_files(files: dict[str, str]) -> str:
     return "\n".join(out) + "\n"
 
 
-def verify(db: Database, docker: Docker, plan: Plan, keep: bool = False) -> VerifyResult:
-    recipe = make_recipe(db, plan)
-    dockerfile = render_dockerfile(recipe, plan)
+def verify(db: Database, docker: Docker, plan: Plan, keep: bool = False, context: Path | None = None) -> VerifyResult:
+    """Rebuild ``plan`` from scratch.
+
+    With ``context`` (an offline build context from ``rebel build``), the
+    container runs with **no network**: the build can only use the pinned base
+    image and the files in ``context/bundle``. Success proves the recipe is
+    self-contained.
+    """
+    offline = context is not None
+    recipe = make_recipe(db, plan, offline)
+    if offline:
+        info = json.loads((context / "rebel-plan.json").read_text())
+        base_ref = info["base_image_digest"]
+        image = base_ref
+    else:
+        base_ref = ""
+        image = docker.config.image(plan.platform.base_image)
+    dockerfile = render_dockerfile(recipe, plan, base_ref)
     name = f"rebel-verify-{uuid.uuid4().hex[:8]}"
     start = time.monotonic()
-    docker.start(name, docker.config.image(plan.platform.base_image), plan.platform.arch)
+    docker.start(name, image, plan.platform.arch, offline=offline)
     try:
+        if offline:
+            docker.copy_in(name, context / "bundle" / "deb", "/opt/rebel/deb")
+            docker.copy_in(name, context / "bundle" / "r", "/opt/rebel/bundle/r")
         log = docker.exec(name, _write_files(recipe.files)).output
         ok = True
         for step in recipe.steps:
@@ -63,7 +83,7 @@ def verify(db: Database, docker: Docker, plan: Plan, keep: bool = False) -> Veri
     duration = time.monotonic() - start
     status = Status.OK if ok else Status.FAILED
     test_id = db.record_test(
-        plan.platform.name, "verify", plan.request, status, duration, dockerfile,
+        plan.platform.name, "verify-offline" if offline else "verify", plan.request, status, duration, dockerfile,
         failures.tail(log, 120), manifest["r"], manifest["apt"],
     )
     if ok:

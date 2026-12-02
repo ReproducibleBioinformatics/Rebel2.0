@@ -34,7 +34,7 @@ def test_recipe_uses_recorded_build_requirements(db):
 
 def test_build_context(db, tmp_path):
     plan = _plan(db, "SeuratObjectLike")
-    build_context(db, plan, tmp_path / "ctx")
+    build_context(db, plan, tmp_path / "ctx", offline=False)
     df = (tmp_path / "ctx" / "Dockerfile").read_text()
     assert "ARG BASE_IMAGE=ubuntu:24.04" in df and "FROM ${BASE_IMAGE}" in df
     assert "R 4.3.3 from apt" in df
@@ -112,7 +112,7 @@ def test_migration_from_schema_v2_keeps_references(tmp_path):
 
     path = tmp_path / "old.sqlite"
     conn = sqlite3.connect(path)
-    v2 = SCHEMA.replace("'explore', 'verify', 'isolate'", "'explore', 'verify'")
+    v2 = SCHEMA.replace("'explore', 'verify', 'verify-offline', 'isolate'", "'explore', 'verify'")
     conn.executescript(v2)
     conn.execute("INSERT INTO meta VALUES ('schema_version', '2')")
     conn.execute("INSERT INTO platform VALUES ('p', 'ubuntu:24.04', 'amd64', 'ubuntu', '24.04', '4.3.3', 'x', '3.18')")
@@ -123,3 +123,12 @@ def test_migration_from_schema_v2_keeps_references(tmp_path):
     assert not db.conn.execute("SELECT name FROM sqlite_master WHERE sql LIKE '%install_test_v2%'").fetchall()
     tid = db.record_test("p", "isolate", ["x"], Status.OK, r_packages={"x": "1"})
     assert tid == 2 and db.test_manifest(tid)["r"] == {"x": "1"}
+
+
+def test_offline_dockerfile_uses_only_local_files(db):
+    from rebel.builder import render_dockerfile
+
+    plan = _plan(db, "SeuratObjectLike")
+    df = render_dockerfile(make_recipe(db, plan, offline=True), plan, "ubuntu@sha256:abc")
+    assert "FROM ubuntu@sha256:abc" in df
+    assert "apt-get update" not in df and "COPY bundle/deb/" in df and "COPY bundle/r/" in df

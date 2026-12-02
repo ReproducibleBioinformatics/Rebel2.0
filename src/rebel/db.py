@@ -28,7 +28,7 @@ from pathlib import Path
 
 from rebel.models import Ecosystem, PackageVersion, Platform, Requirement, Status
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -64,7 +64,7 @@ CREATE INDEX IF NOT EXISTS package_version_name ON package_version (name);
 CREATE TABLE IF NOT EXISTS install_test (
     id          INTEGER PRIMARY KEY,
     platform    TEXT NOT NULL REFERENCES platform(name),
-    kind        TEXT NOT NULL CHECK (kind IN ('explore', 'verify', 'isolate')),
+    kind        TEXT NOT NULL CHECK (kind IN ('explore', 'verify', 'verify-offline', 'isolate')),
     targets     TEXT NOT NULL,             -- JSON list of requested package names
     status      TEXT NOT NULL CHECK (status IN ('ok', 'failed')),
     duration_s  REAL NOT NULL DEFAULT 0,
@@ -162,7 +162,7 @@ class Database:
         except sqlite3.OperationalError:
             return  # empty file
         version = int(row[0]) if row else SCHEMA_VERSION
-        if version < 3:  # widen the CHECK on install_test.kind (SQLite needs a table rebuild)
+        if version < 4:  # widen the CHECK on install_test.kind (SQLite needs a table rebuild)
             self.conn.execute("PRAGMA foreign_keys = OFF")
             # Legacy mode: do NOT rewrite the REFERENCES of other tables to the renamed table.
             self.conn.execute("PRAGMA legacy_alter_table = ON")
@@ -374,7 +374,7 @@ class Database:
         rows = self.conn.execute(
             """SELECT DISTINCT r.name, r.version FROM test_r_package r
                JOIN install_test t ON t.id = r.test_id
-               WHERE t.platform = ? AND t.kind = 'verify' AND t.status = 'ok'""",
+               WHERE t.platform = ? AND t.kind IN ('verify', 'verify-offline') AND t.status = 'ok'""",
             (platform,),
         )
         return {r["name"]: r["version"] for r in rows}

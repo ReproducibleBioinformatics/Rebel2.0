@@ -143,9 +143,10 @@ function renderDb(name) {
     `${c.package_versions.toLocaleString()} versions visible · <b>${c.verified_packages}</b> verified on this platform · ` +
     `${c.tests} install tests · ${c.failures} failures triaged`;
   platformData(name).then(({ knowledge }) => {
-    const verify = knowledge.tests.filter((t) => t.kind === "verify");
+    const verify = knowledge.tests.filter((t) => t.kind.startsWith("verify"));
     $("tests-box").classList.toggle("hidden", !verify.length);
-    $("tests").innerHTML = verify.map((t) => `<p><b>#${t.id}</b> ${esc(t.targets.join(" "))} — ${esc(t.status)}, ` +
+    $("tests").innerHTML = verify.map((t) => `<p><b>#${t.id}</b> ${esc(t.targets.join(" "))} — ${esc(t.status)}` +
+      `${t.kind === "verify-offline" ? " <b>(offline, no network)</b>" : ""}, ` +
       `${(t.duration_s / 60).toFixed(0)} min, ${Object.keys(t.manifest.r).length} R + ${Object.keys(t.manifest.apt).length} apt packages ` +
       `<span class="muted">(${esc(t.started_at)})</span></p>`).join("");
     $("failures-box").classList.toggle("hidden", !knowledge.failures.length);

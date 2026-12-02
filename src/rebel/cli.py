@@ -9,7 +9,8 @@ Typical session:
     rebel try     ubuntu-24.04_R-4.3.3_amd64 Seurat Signac      # explore, stops on failures
     rebel fix     ubuntu-24.04_R-4.3.3_amd64 Seurat Signac --for hdf5r --apt libhdf5-dev
     rebel verify  ubuntu-24.04_R-4.3.3_amd64 Seurat Signac      # clean rebuild + manifest
-    rebel build   ubuntu-24.04_R-4.3.3_amd64 Seurat Signac --out ctx/
+    rebel build   ubuntu-24.04_R-4.3.3_amd64 Seurat Signac --out ctx/      # offline bundle
+    rebel verify  ubuntu-24.04_R-4.3.3_amd64 Seurat Signac --offline ctx/  # no-network rebuild
     rebel export  site/data
 """
 
@@ -137,8 +138,17 @@ def cmd_verify(db: Database, args) -> int:
     plan = _plan(db, args)
     if not plan.ok:
         return cmd_resolve(db, args)
-    res = verify(db, _docker(), plan, keep=args.keep)
-    print(f"verify test #{res.test_id}: {res.status.value} in {res.duration_s / 60:.1f} min; "
+    context = None
+    if args.offline:
+        from rebel.builder import build_context
+
+        context = Path(args.offline)
+        if not (context / "rebel-plan.json").exists():
+            print(f"writing offline build context to {context} ...", flush=True)
+            build_context(db, plan, context, offline=True, docker=_docker())
+    res = verify(db, _docker(), plan, keep=args.keep, context=context)
+    mode = "offline (no network)" if context else "online"
+    print(f"verify test #{res.test_id} [{mode}]: {res.status.value} in {res.duration_s / 60:.1f} min; "
           f"{len(res.manifest['r'])} R packages, {len(res.manifest['apt'])} apt packages in the image")
     if res.status.value != "ok":
         print(res.log_tail)
@@ -151,8 +161,8 @@ def cmd_build(db: Database, args) -> int:
     plan = _plan(db, args)
     if not plan.ok and not args.force:
         return cmd_resolve(db, args)
-    build_context(db, plan, Path(args.out), fetch=args.fetch)
-    print(f"build context written to {args.out}")
+    build_context(db, plan, Path(args.out), offline=not args.online, docker=None if args.online else _docker())
+    print(f"{'online' if args.online else 'offline'} build context written to {args.out}")
     return 0
 
 
@@ -234,11 +244,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = with_request(sub.add_parser("verify", help="clean rebuild of the plan; stores the full manifest"))
     v.add_argument("--keep", action="store_true", help="keep the container for inspection")
+    v.add_argument("--offline", metavar="CONTEXT",
+                   help="verify the offline build context in CONTEXT (written if missing) with no network")
     v.set_defaults(func=cmd_verify)
 
     b = with_request(sub.add_parser("build", help="write a Docker build context"))
     b.add_argument("--out", required=True)
-    b.add_argument("--fetch", action="store_true", help="put the R sources in the bundle (offline rebuild)")
+    b.add_argument("--online", action="store_true",
+                   help="download apt and R sources at build time instead of bundling them")
     b.add_argument("--force", action="store_true")
     b.set_defaults(func=cmd_build)
 

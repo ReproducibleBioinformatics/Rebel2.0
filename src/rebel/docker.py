@@ -65,19 +65,43 @@ class Docker:
         self.config = config or DockerConfig()
         self.bin = self.config.docker
 
-    def run(self, image: str, script: str, arch: str = "amd64", timeout: float | None = None) -> Result:
-        cmd = [self.bin, "run", "--rm", "-i", "--platform", f"linux/{arch}", *self.config.run_args(),
-               image, "bash", "-s"]
-        return _run(cmd, script, timeout)
+    def run(self, image: str, script: str, arch: str = "amd64", timeout: float | None = None,
+            mounts: list[str] | None = None) -> Result:
+        cmd = [self.bin, "run", "--rm", "-i", "--platform", f"linux/{arch}", *self.config.run_args()]
+        for m in mounts or []:
+            cmd += ["-v", m]
+        return _run(cmd + [image, "bash", "-s"], script, timeout)
 
-    def start(self, name: str, image: str, arch: str = "amd64") -> None:
-        """Start a long-lived container (kept until ``remove``)."""
+    def start(self, name: str, image: str, arch: str = "amd64", offline: bool = False) -> None:
+        """Start a long-lived container (kept until ``remove``).
+
+        ``offline=True`` starts it with no network at all (``--network none``):
+        whatever runs inside can only use files already copied in.
+        """
         self.remove(name)
-        cmd = [self.bin, "run", "-d", "--name", name, "--platform", f"linux/{arch}", *self.config.run_args(),
+        net = ["--network", "none"] if offline else self.config.run_args()
+        cmd = [self.bin, "run", "-d", "--name", name, "--platform", f"linux/{arch}", *net,
                image, "sleep", "infinity"]
         res = _run(cmd)
         if res.exit_code != 0:
             raise RuntimeError(f"cannot start container {name}:\n{res.output}")
+
+    def copy_in(self, name: str, src: Path, dest: str) -> None:
+        """Copy a host directory's *contents* into ``dest`` in the container."""
+        self.exec(name, f"mkdir -p {dest}")
+        res = _run([self.bin, "cp", f"{src}/.", f"{name}:{dest}"])
+        if res.exit_code != 0:
+            raise RuntimeError(res.output)
+
+    def digest(self, image: str) -> str:
+        """``repo@sha256:...`` of a local image (pulled if needed): pins the base image."""
+        res = _run([self.bin, "image", "inspect", "--format", "{{index .RepoDigests 0}}", image])
+        if res.exit_code != 0:
+            _run([self.bin, "pull", "-q", image])
+            res = _run([self.bin, "image", "inspect", "--format", "{{index .RepoDigests 0}}", image])
+        if res.exit_code != 0 or "@sha256:" not in res.output:
+            raise RuntimeError(f"cannot find the digest of {image}: {res.output}")
+        return res.output.strip()
 
     def exists(self, name: str) -> bool:
         return _run([self.bin, "inspect", name]).exit_code == 0
