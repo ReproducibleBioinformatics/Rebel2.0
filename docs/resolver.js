@@ -104,17 +104,59 @@ function topoWaves(selected) {
   return { order: waves.flat().map((n) => selected.get(n)), waves };
 }
 
+// A package A has no fitting version: step back the package B whose constraint
+// blocks every usable A, to the newest older B whose own need on A can be met.
+// Requested packages are never stepped back; a hint says which version would work.
+function unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints) {
+  const usable = cands.filter((a) => fits(a, [], rVersion));
+  if (!usable.length) return false;
+  const reqsOn = known.get(name) || [];
+  const blockers = reqsOn.filter(({ req }) => !usable.some((a) => satisfiesVersion(a.version, req.op, req.version)));
+  for (const { req, src: blocker } of blockers) {
+    const current = selected.get(blocker);
+    if (!current) continue;
+    const others = reqsOn.filter((x) => x.src !== blocker).map((x) => x.req);
+    const viable = usable.filter((a) => others.every((r) => satisfiesVersion(a.version, r.op, r.version)));
+    if (!viable.length) continue;
+    const blockerReqs = (known.get(blocker) || []).map((x) => x.req);
+    const bannedB = banned.get(blocker) || new Set();
+    const older = (byName.get(blocker) || []).filter((c) => compareVersions(c.version, current.version) < 0);
+    let found = null;
+    for (const o of older) {
+      if (bannedB.has(o.version) || !fits(o, blockerReqs, rVersion)) continue;
+      const needs = o.deps.filter((d) => d.name === name);
+      if (viable.some((a) => needs.every((r) => satisfiesVersion(a.version, r.op, r.version)))) { found = o; break; }
+    }
+    if (found) {
+      const why = `${blocker} ${current.version} needs ${name} ${req.op} ${req.version}, which no version usable with R ${rVersion} provides`;
+      if (roots.has(blocker)) { hints.push(`requested ${blocker} would need to go back to ${found.version}`); return false; }
+      if (!banned.has(blocker)) banned.set(blocker, new Set());
+      for (const c of byName.get(blocker)) if (compareVersions(c.version, found.version) > 0) banned.get(blocker).add(c.version);
+      const head = `${blocker}: ${current.version} -> ${found.version} `;
+      if (!downgrades.some((d) => d.startsWith(head))) downgrades.push(`${head}(${why})`);
+      return true;
+    }
+    const limits = (known.get(blocker) || []).filter((x) => x.req.op).map((x) => `${x.req.op} ${x.req.version} from ${x.src}`).join(", ") || "none";
+    hints.push(`no older ${blocker} solves it (constraints on ${blocker}: ${limits})`);
+  }
+  return false;
+}
+
 function resolve(byName, request, platform, maxRounds = 25) {
   // request: [{name, ecosystem|null}]
   const roots = new Map(request.map((s) => [s.name, s]));
+  const rVersion = platform.r_version;
   let selected = new Map();
-  let known = new Map();
+  let known = new Map(); // name -> [{req, src}]
+  const banned = new Map();
+  const downgrades = [];
   let result;
   for (let round = 0; round < maxRounds; round++) {
     const missing = new Map(), conflicts = [];
     const constraints = new Map(), requiredBy = new Map();
     const add = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
     const fresh = new Map();
+    let steppedBack = false;
     const queue = [...roots.keys()];
     while (queue.length) {
       const name = queue.shift();
@@ -123,25 +165,30 @@ function resolve(byName, request, platform, maxRounds = 25) {
       const root = roots.get(name);
       if (root && root.ecosystem) cands = cands.filter((c) => c.ecosystem === root.ecosystem);
       if (!cands.length) { missing.set(name, requiredBy.get(name) || []); continue; }
-      const reqs = known.get(name) || [];
-      const fit = cands.filter((c) => fits(c, reqs, platform.r_version));
+      const reqs = (known.get(name) || []).map((x) => x.req);
+      const bannedN = banned.get(name) || new Set();
+      const fit = cands.filter((c) => !bannedN.has(c.version) && fits(c, reqs, rVersion));
       const prev = selected.get(name);
       let pick = prev && fit.includes(prev) ? prev : (fit[0] || null);
       if (!pick) {
-        conflicts.push(explain(name, cands, reqs, requiredBy.get(name) || [], platform.r_version));
+        const hints = [];
+        if (unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints)) steppedBack = true;
+        const c = explain(name, cands, reqs, requiredBy.get(name) || [], rVersion);
+        if (hints.length) c.reason += "; " + hints.join("; ");
+        conflicts.push(c);
         pick = cands[0];
       }
       fresh.set(name, pick);
       for (const d of pick.deps) {
         if (BASE_PACKAGES.has(d.name)) continue;
-        add(constraints, d.name, d);
+        add(constraints, d.name, { req: d, src: pick.name });
         add(requiredBy, d.name, pick.name);
         queue.push(d.name);
       }
     }
     const sameSel = fresh.size === selected.size && [...fresh].every(([k, v]) => selected.get(k) === v);
-    const key = (m) => JSON.stringify([...m].map(([k, v]) => [k, v.map((d) => [d.name, d.op, d.version])]).sort());
-    const stable = sameSel && key(constraints) === key(known);
+    const key = (m) => JSON.stringify([...m].map(([k, v]) => [k, v.map((x) => [x.req.name, x.req.op, x.req.version, x.src])]).sort());
+    const stable = sameSel && key(constraints) === key(known) && !steppedBack;
     selected = fresh;
     known = constraints;
     result = { missing, conflicts, requiredBy };
@@ -151,7 +198,7 @@ function resolve(byName, request, platform, maxRounds = 25) {
   const rb = new Map([...result.requiredBy].map(([k, v]) => [k, [...new Set(v)].sort()]));
   return {
     ok: !result.missing.size && !result.conflicts.length,
-    packages: order, waves, requiredBy: rb,
+    packages: order, waves, requiredBy: rb, downgrades,
     missing: result.missing, conflicts: result.conflicts,
   };
 }

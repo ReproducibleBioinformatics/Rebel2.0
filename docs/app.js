@@ -107,12 +107,14 @@ async function run() {
     `<span class="chip ${nVerified === plan.packages.length ? "ok" : "warn"}">${nVerified}/${plan.packages.length} verified on this platform</span>`,
   ];
   if (nArchive) chips.push(`<span class="chip warn">${nArchive} taken from the CRAN archive</span>`);
+  if (plan.downgrades.length) chips.push(`<span class="chip warn">${plan.downgrades.length} dependencies stepped back</span>`);
   $("summary").innerHTML = chips.join("");
 
   const problems = [];
   for (const [name, by] of plan.missing) problems.push(`<div class="problem"><b>${esc(name)}</b> is not in any repository of this platform (required by ${esc(by.join(", ") || "your request")}).</div>`);
   for (const c of plan.conflicts) problems.push(`<div class="problem"><b>${esc(c.package)}</b>: ${esc(c.reason)} (required by ${esc(c.requiredBy.join(", ") || "your request")}). ` +
     `Older versions may exist in the CRAN archive: <span class="mono">rebel resolve</span> walks it and adds what fits to the database.</div>`);
+  for (const d of plan.downgrades) problems.push(`<div class="problem" style="border-color: var(--warn); background: var(--warn-bg)">Stepped back <b>${esc(d.split(" (")[0])}</b>: ${esc(d.slice(d.indexOf("(") + 1, -1))}.</div>`);
   $("problems").innerHTML = problems.join("");
 
   $("packages").innerHTML = plan.packages.map((c, i) => {
