@@ -74,7 +74,13 @@ def cmd_resolve(db: Database, args) -> int:
 
         _print(plan_json(plan, make_recipe(db, plan)))
     else:
-        print(f"{len(plan.packages)} R packages in {len(plan.waves)} waves; ok={plan.ok}")
+        from rebel.resolver import verdict
+
+        state, why = verdict(db, plan)
+        print(f"{state.upper()}: {why}")
+        print(f"{len(plan.packages)} R packages in {len(plan.waves)} waves")
+        for d in plan.downgrades:
+            print(f"STEPPED BACK {d}")
         for p in plan.packages:
             print(f"  {p.name} {p.version} [{p.ecosystem.value}]")
         for name, by in plan.missing.items():
@@ -163,6 +169,18 @@ def cmd_build(db: Database, args) -> int:
         return cmd_resolve(db, args)
     build_context(db, plan, Path(args.out), offline=not args.online, docker=None if args.online else _docker())
     print(f"{'online' if args.online else 'offline'} build context written to {args.out}")
+    return 0
+
+
+def cmd_learn(db: Database, args) -> int:
+    import re
+
+    m = re.match(r"^\s*([A-Za-z0-9._]+)\s*(<=|>=|==|!=|<|>)\s*(\S+)\s*$", args.needs)
+    if not m:
+        raise SystemExit("--needs must look like 'Matrix < 1.6-2'")
+    db.get_platform(args.platform)
+    db.add_learned_constraint(args.platform, args.package, args.version, *m.groups(), args.evidence, args.test)
+    print(f"learned: {args.package} {args.version} needs {' '.join(m.groups())} on {args.platform}")
     return 0
 
 
@@ -255,6 +273,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="download apt and R sources at build time instead of bundling them")
     b.add_argument("--force", action="store_true")
     b.set_defaults(func=cmd_build)
+
+    le = sub.add_parser("learn", help="record an incompatibility shown by a failed group build")
+    le.add_argument("platform")
+    le.add_argument("package")
+    le.add_argument("version")
+    le.add_argument("--needs", required=True, help="e.g. 'Matrix < 1.6-2'")
+    le.add_argument("--evidence", required=True, help="what showed it (error message, test)")
+    le.add_argument("--test", type=int, help="id of the failed install test")
+    le.set_defaults(func=cmd_learn)
 
     e = sub.add_parser("export", help="write the database as JSON (GitHub Pages, Zenodo)")
     e.add_argument("out")

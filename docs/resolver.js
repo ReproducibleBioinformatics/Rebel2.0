@@ -107,7 +107,7 @@ function topoWaves(selected) {
 // A package A has no fitting version: step back the package B whose constraint
 // blocks every usable A, to the newest older B whose own need on A can be met.
 // Requested packages are never stepped back; a hint says which version would work.
-function unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints) {
+function unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned) {
   const usable = cands.filter((a) => fits(a, [], rVersion));
   if (!usable.length) return false;
   const reqsOn = known.get(name) || [];
@@ -124,7 +124,7 @@ function unblock(name, cands, known, selected, roots, byName, banned, rVersion, 
     let found = null;
     for (const o of older) {
       if (bannedB.has(o.version) || !fits(o, blockerReqs, rVersion)) continue;
-      const needs = o.deps.filter((d) => d.name === name);
+      const needs = o.deps.concat(learned.get(`${o.name}@${o.version}`) || []).filter((d) => d.name === name);
       if (viable.some((a) => needs.every((r) => satisfiesVersion(a.version, r.op, r.version)))) { found = o; break; }
     }
     if (found) {
@@ -142,8 +142,8 @@ function unblock(name, cands, known, selected, roots, byName, banned, rVersion, 
   return false;
 }
 
-function resolve(byName, request, platform, maxRounds = 25) {
-  // request: [{name, ecosystem|null}]
+function resolve(byName, request, platform, learned = new Map(), maxRounds = 25) {
+  // request: [{name, ecosystem|null}]; learned: "name@version" -> [{name, op, version}] (constrain, never add)
   const roots = new Map(request.map((s) => [s.name, s]));
   const rVersion = platform.r_version;
   let selected = new Map();
@@ -172,7 +172,7 @@ function resolve(byName, request, platform, maxRounds = 25) {
       let pick = prev && fit.includes(prev) ? prev : (fit[0] || null);
       if (!pick) {
         const hints = [];
-        if (unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints)) steppedBack = true;
+        if (unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned)) steppedBack = true;
         const c = explain(name, cands, reqs, requiredBy.get(name) || [], rVersion);
         if (hints.length) c.reason += "; " + hints.join("; ");
         conflicts.push(c);
@@ -185,6 +185,7 @@ function resolve(byName, request, platform, maxRounds = 25) {
         add(requiredBy, d.name, pick.name);
         queue.push(d.name);
       }
+      for (const d of learned.get(`${pick.name}@${pick.version}`) || []) add(constraints, d.name, { req: d, src: pick.name });
     }
     const sameSel = fresh.size === selected.size && [...fresh].every(([k, v]) => selected.get(k) === v);
     const key = (m) => JSON.stringify([...m].map(([k, v]) => [k, v.map((x) => [x.req.name, x.req.op, x.req.version, x.src])]).sort());

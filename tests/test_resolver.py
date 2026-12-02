@@ -106,3 +106,53 @@ def test_step_back_respects_other_constraints_on_the_blocker(db):
     assert not plan.ok and not plan.downgrades
     (c,) = [c for c in plan.conflicts if c.package == "Matrix"]
     assert "no older objLike solves it (constraints on objLike: >= 4.0.0 from usesObjLike)" in c.reason
+
+
+def test_package_removed_from_cran_comes_from_the_archive(db):
+    r, plan = _resolve(db, "needsGone", archive=FakeArchive())
+    assert plan.ok, plan.missing
+    assert plan.versions["goneFromCran"] == "0.2.1"  # 0.3.0 needs R >= 4.5
+    assert any("no longer on CRAN" in line for line in r.archive_log)
+    _, offline = _resolve(db, "needsGone")  # now stored in the database
+    assert offline.versions["goneFromCran"] == "0.2.1"
+
+
+def test_unknown_name_is_still_missing(db):
+    _, plan = _resolve(db, "needsGone", "doesNotExistAnywhere", archive=FakeArchive())
+    assert "doesNotExistAnywhere" in plan.missing
+
+
+def test_learned_incompatibility_is_honoured(db):
+    """The Matrix 1.6-2 story: a package breaks with a newer Matrix without saying so.
+    Once a failed group build shows it, the database records an upper bound."""
+    from rebel.models import Status
+
+    archive = FakeArchive()
+    _, before = _resolve(db, "SeuratObjectLike", archive=archive)
+    assert before.versions["Matrix"] == "1.6-5"
+    db.add_learned_constraint(PLATFORM.name, "SeuratObjectLike", "5.4.0", "Matrix", "<", "1.6-5",
+                              evidence="group build #7 failed: as_cholmod_sparse not provided")
+    _, after = _resolve(db, "SeuratObjectLike", archive=archive)
+    assert after.ok and after.versions["Matrix"] == "1.6-4"
+
+
+def test_learned_constraint_never_adds_packages(db):
+    db.add_learned_constraint(PLATFORM.name, "DBI", "1.2.3", "Matrix", "<", "1.6-5", evidence="test")
+    _, plan = _resolve(db, "DBI")
+    assert plan.versions == {"DBI": "1.2.3"}
+
+
+def test_verdict(db):
+    from rebel.models import Status
+    from rebel.resolver import verdict
+
+    _, plan = _resolve(db, "units")
+    assert verdict(db, plan)[0] == "unknown"
+    db.record_test(PLATFORM.name, "isolate", ["units"], Status.OK, r_packages={"units": "0.8-5"})
+    db.record_test(PLATFORM.name, "isolate", ["Rcpp"], Status.OK, r_packages={"Rcpp": "1.0.13"})
+    assert verdict(db, plan)[0] == "compatible"
+    tid = db.record_test(PLATFORM.name, "verify", ["units"], Status.OK,
+                         r_packages={"units": "0.8-5", "Rcpp": "1.0.13", "other": "1"})
+    assert verdict(db, plan) == ("verified", f"installed together in clean build #{tid}")
+    _, bad = _resolve(db, "nope")
+    assert verdict(db, bad)[0] == "impossible"

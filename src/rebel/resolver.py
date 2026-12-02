@@ -100,6 +100,7 @@ class Resolver:
             by_name[name].sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
         roots = {s.name: s for s in specs}
         r_version = platform.r_version
+        learned = self.db.learned_constraints(platform.name)
 
         selected: dict[str, PackageVersion] = {}
         # constraint lists hold (requirement, package that declared it)
@@ -120,10 +121,12 @@ class Resolver:
                 cands = by_name.get(name, [])
                 if name in roots and roots[name].ecosystem is not None:
                     cands = [c for c in cands if c.ecosystem is roots[name].ecosystem]
+                reqs = [r for r, _ in known[name]]
+                if not cands and self._removed_from_cran(name, roots, by_name, reqs, platform):
+                    cands = by_name[name]
                 if not cands:
                     plan.missing[name] = required_by[name]
                     continue
-                reqs = [r for r, _ in known[name]]
                 fit = [c for c in cands if c.version not in banned[name] and _satisfies(c, reqs, r_version)]
                 if not fit and (old := self._from_archive(name, cands, reqs, platform)):
                     cands.sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
@@ -146,6 +149,8 @@ class Resolver:
                     constraints[req.name].append((req, pick.name))
                     required_by[req.name].append(pick.name)
                     queue.append(req.name)
+                for req in learned.get((pick.name, pick.version), []):  # constrain, never add
+                    constraints[req.name].append((req, pick.name))
             plan.required_by = {k: sorted(set(v)) for k, v in required_by.items()}
             stable = new == selected and constraints == known and not stepped_back
             selected, known = new, constraints
@@ -153,6 +158,26 @@ class Resolver:
                 break
         plan.packages, plan.waves = topo_waves(selected)
         return plan
+
+    def _removed_from_cran(self, name, roots, by_name, reqs, platform) -> bool:
+        """A package absent from every index may have been removed from CRAN: its
+        tarballs stay in the archive. Read them (newest first) like any archived version."""
+        if self.archive is None or self.db.archive_walked(name):
+            return False
+        if name in roots and roots[name].ecosystem not in (None, Ecosystem.CRAN):
+            return False
+        found = False
+        for pv in self.archive.walk(name, set()):
+            self.db.add_package_versions([pv])
+            by_name[name].append(pv)
+            found = True
+            if _satisfies(pv, reqs, platform.r_version):
+                self.archive_log.append(f"{name}: no longer on CRAN, using archived {pv.version}")
+                by_name[name].sort(key=lambda c: rversion.parse_version(c.version), reverse=True)
+                return True
+        self.db.set_archive_walked(name)
+        by_name[name].sort(key=lambda c: rversion.parse_version(c.version), reverse=True)
+        return found
 
     def _older_versions(self, name: str, by_name, below: str):
         """Versions of ``name`` older than ``below``, newest first: index, then CRAN archive."""
@@ -198,7 +223,8 @@ class Resolver:
             for older in self._older_versions(blocker, by_name, current.version):
                 if older.version in banned[blocker] or not _satisfies(older, blocker_reqs, r_version):
                     continue
-                needs = [r for r in older.runtime_deps if r.name == name]
+                needs = [r for r in older.runtime_deps + self.db.learned_constraints(platform.name).get(
+                    (older.name, older.version), []) if r.name == name]
                 if not any(all(rversion.satisfies(a.version, r.op, r.version) for r in needs) for a in viable):
                     continue
                 why = (f"{blocker} {current.version} needs {name} {req.op} {req.version}, which no version "
@@ -231,6 +257,27 @@ class Resolver:
             have = ", ".join(c.version for c in cands)
             reason = f"no version satisfies [{wanted}] with R {platform.r_version}; available: {have}"
         return Conflict(name, reason, sorted(set(required_by)))
+
+
+def verdict(db: Database, plan: Plan) -> tuple[str, str]:
+    """Answer for the whole request, from what the database knows.
+
+    verified    - these exact versions were installed together in a clean build
+    compatible  - metadata say yes and every package was verified, but never all together
+    impossible  - metadata or learned incompatibilities exclude it
+    unknown     - some packages were never installed on this platform
+    """
+    if not plan.ok:
+        return "impossible", "no compatible set of versions (see conflicts / missing)"
+    name = plan.platform.name
+    test_id = db.verified_set(name, plan.versions)
+    if test_id:
+        return "verified", f"installed together in clean build #{test_id}"
+    known = db.verified_packages(name) | db.isolated_packages(name)
+    untested = sorted(n for n, v in plan.versions.items() if known.get(n) != v)
+    if untested:
+        return "unknown", f"never installed on this platform: {', '.join(untested)}"
+    return "compatible", "every package verified, but never all together"
 
 
 def topo_waves(selected: dict[str, PackageVersion]) -> tuple[list[PackageVersion], list[list[str]]]:

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from rebel.models import Ecosystem, PackageVersion, Platform, Requirement, Status
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -110,6 +110,22 @@ CREATE TABLE IF NOT EXISTS file_requirement (
     apt       TEXT NOT NULL DEFAULT '',   -- the package that provided it on this platform
     test_id   INTEGER REFERENCES install_test(id),
     PRIMARY KEY (platform, package, version, kind, name)
+);
+
+-- Incompatibilities CRAN metadata does not declare, learned from failed group
+-- builds: "package@version needs dep <op> dep_version" (usually an upper bound,
+-- e.g. irlba 2.3.5 needs Matrix < 1.6-2). The resolver treats them like
+-- declared constraints; they never add packages to a plan.
+CREATE TABLE IF NOT EXISTS learned_constraint (
+    platform    TEXT NOT NULL REFERENCES platform(name),
+    package     TEXT NOT NULL,
+    version     TEXT NOT NULL,
+    dep         TEXT NOT NULL,
+    op          TEXT NOT NULL CHECK (op IN ('<', '<=', '!=', '>=', '>', '==')),
+    dep_version TEXT NOT NULL,
+    evidence    TEXT NOT NULL,
+    test_id     INTEGER REFERENCES install_test(id),
+    PRIMARY KEY (platform, package, version, dep, op, dep_version)
 );
 
 CREATE TABLE IF NOT EXISTS failure (
@@ -195,6 +211,39 @@ class Database:
             (platform, package, version),
         )
         return [dict(r) for r in rows]
+
+    def add_learned_constraint(
+        self, platform: str, package: str, version: str, dep: str, op: str, dep_version: str,
+        evidence: str, test_id: int | None = None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO learned_constraint VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (platform, package, version, dep, op, dep_version, evidence, test_id),
+            )
+
+    def learned_constraints(self, platform: str) -> dict[tuple[str, str], list[Requirement]]:
+        """{(package, version): [Requirement, ...]} for a platform."""
+        out: dict[tuple[str, str], list[Requirement]] = {}
+        for r in self.conn.execute(
+            "SELECT package, version, dep, op, dep_version FROM learned_constraint WHERE platform = ? "
+            "ORDER BY package, version, dep", (platform,)
+        ):
+            out.setdefault((r["package"], r["version"]), []).append(Requirement(r["dep"], r["op"], r["dep_version"]))
+        return out
+
+    def verified_set(self, platform: str, versions: dict[str, str]) -> int | None:
+        """Id of a successful group build that contained exactly these versions (and maybe more)."""
+        if not versions:
+            return None
+        for t in self.conn.execute(
+            "SELECT id FROM install_test WHERE platform = ? AND kind IN ('verify', 'verify-offline') "
+            "AND status = 'ok' ORDER BY id DESC", (platform,)
+        ):
+            have = dict(self.conn.execute("SELECT name, version FROM test_r_package WHERE test_id = ?", (t["id"],)).fetchall())
+            if all(have.get(n) == v for n, v in versions.items()):
+                return t["id"]
+        return None
 
     def close(self) -> None:
         self.conn.close()

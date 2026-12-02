@@ -35,6 +35,8 @@ class FakeArchive:
             "objLike": [("5.1.0", "4.1", [("Matrix", ">=", "1.7-0")]),
                         ("5.0.2", "4.1", [("Matrix", ">=", "1.6-4")]),
                         ("4.1.0", "4.0", [("Matrix", ">=", "1.5-0")])],
+            # Removed from CRAN: only in the archive, not in any index.
+            "goneFromCran": [("0.3.0", "4.5", []), ("0.2.1", "3.0", [("lattice", "", "")])],
         }
 
     def walk(self, name, known=frozenset()):

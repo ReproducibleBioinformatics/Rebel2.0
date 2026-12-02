@@ -1,7 +1,7 @@
 # REBEL 2.0 knowledge base (exploratory)
 
 `rebel.sqlite` is the database produced by the prototype runs described in
-[`docs/RESULTS.md`](../docs/RESULTS.md). Schema version 4, documented inline in
+[`docs/RESULTS.md`](../docs/RESULTS.md). Schema version 5, documented inline in
 [`src/rebel/db.py`](../src/rebel/db.py).
 
 | Table | Content |
@@ -12,6 +12,7 @@
 | `test_r_package`, `test_apt_package` | complete manifest of every successful build: each R and apt package with its exact version |
 | `apt_requirement` | per R package version and platform: apt packages needed to build and at run time, with evidence and the confirming test |
 | `file_requirement` | the same needs as files (headers, programs, sonames): stable across Ubuntu releases |
+| `learned_constraint` | incompatibilities CRAN does not declare, learned from failed group builds (e.g. an upper bound) |
 | `failure` | every failed build seen, its log, class and fix (triage log) |
 
 Use it with the CLI from the repository root:

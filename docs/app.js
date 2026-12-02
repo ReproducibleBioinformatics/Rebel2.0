@@ -94,15 +94,31 @@ async function run() {
   const data = await platformData(platform.name);
   $("status").textContent = "Resolving...";
   const t0 = performance.now();
-  const plan = resolve(data.byName, request, platform);
+  const learned = new Map();
+  for (const l of data.knowledge.learned_constraints || []) {
+    const k = `${l.package}@${l.version}`;
+    if (!learned.has(k)) learned.set(k, []);
+    learned.get(k).push({ name: l.dep, op: l.op, version: l.dep_version });
+  }
+  const plan = resolve(data.byName, request, platform, learned);
   plan.request = request.map((r) => r.name);
   const ms = Math.round(performance.now() - t0);
   const verified = data.knowledge.verified_packages;
   const nVerified = plan.packages.filter((c) => verified[c.name] === c.version).length;
   const nArchive = plan.packages.filter((c) => c.repository.includes("/Archive/")).length;
 
+  // Verdict on the whole request (same rules as rebel.resolver.verdict)
+  let verdict, why;
+  const isolated = data.knowledge.isolated_packages || {};
+  const setTest = data.knowledge.tests.find((t) => t.kind.startsWith("verify") && t.status === "ok" &&
+    plan.packages.every((c) => t.manifest.r[c.name] === c.version));
+  const untested = plan.packages.filter((c) => verified[c.name] !== c.version && isolated[c.name] !== c.version);
+  if (!plan.ok) { verdict = "bad"; why = "Impossible on this platform"; }
+  else if (setTest) { verdict = "ok"; why = `Verified: these exact versions were installed together (build #${setTest.id})`; }
+  else if (!untested.length) { verdict = "ok"; why = "Compatible: every package is verified, but never all together"; }
+  else { verdict = "warn"; why = `No information yet: ${untested.length} package(s) never installed on this platform`; }
   const chips = [
-    plan.ok ? `<span class="chip ok">compatible set found</span>` : `<span class="chip bad">no compatible set</span>`,
+    `<span class="chip ${verdict}"><b>${esc(why)}</b></span>`,
     `<span class="chip">${plan.packages.length} R packages · ${plan.waves.length} install waves</span>`,
     `<span class="chip ${nVerified === plan.packages.length ? "ok" : "warn"}">${nVerified}/${plan.packages.length} verified on this platform</span>`,
   ];

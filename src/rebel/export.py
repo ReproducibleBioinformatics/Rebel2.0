@@ -84,7 +84,13 @@ def knowledge(db: Database, platform: str) -> dict:
             "WHERE platform = ? ORDER BY id", (platform,)
         )
     ]
+    learned = [
+        dict(r) for r in db.conn.execute(
+            "SELECT package, version, dep, op, dep_version, evidence, test_id FROM learned_constraint "
+            "WHERE platform = ? ORDER BY package, version, dep", (platform,))
+    ]
     return {
+        "learned_constraints": learned,
         "verified_packages": db.verified_packages(platform),
         "isolated_packages": db.isolated_packages(platform),
         "apt_requirements": reqs,
