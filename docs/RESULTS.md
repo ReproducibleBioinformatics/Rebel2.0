@@ -94,6 +94,35 @@ Each fix is also stored as the **file** that was missing (`curl/curl.h`,
 linked **sonames** (`libcurl.so.4`, `libssl.so.3`, `libicu*.so`), so the same
 need can be mapped to the right apt name on another release.
 
+
+## Second reference case: stepping back a dependency (EpiModel)
+
+The resolver also steps back the package that *imposes* an impossible
+constraint, not only the one that receives it. Real case on Ubuntu 22.04 /
+R 4.1.2, request **EpiModel** (68 packages):
+
+* today's `tergm` 4.2.2 requires `ergm >= 4.9.0`, but no `ergm` usable with
+  R 4.1.2 is that new (the newest usable is 4.8.1);
+* constraints are lower bounds that rise over time, so an older `tergm` asks
+  for less: the resolver walks `tergm` back to **4.2.1** and `ergm.multi`
+  back to **0.2.1.1** (from the archive), keeping EpiModel itself at its
+  current version 2.7.0.
+
+| | Result |
+|---|---|
+| `install.packages("EpiModel")`, R 4.1.2 from apt, today's CRAN | ❌ `dependencies 'ergm', 'ergm.multi', 'MASS', 'Matrix', 'S7' are not available` |
+| REBEL plan (tergm 4.2.1, ergm 4.8.1, ergm.multi 0.2.1.1, Matrix 1.6-5, MASS 7.3-60.0.1, S7 0.2.2) | ✅ 68/68 installed in 4 min, zero failures; an SI epidemic model runs; clean verified build in 5.3 min |
+
+How often: among the 40 most-depended-upon packages that have no current
+version usable with R 4.1.2, **72 cases** were found where a package's
+current version asks for a dependency newer than anything usable (e.g.
+`myTAI` → `S7 >= 1.0.0`, ten packages → `xgboost >= 3.1`, `seqmagick` →
+`yulab.utils >= 0.2.5`). Requested packages are never stepped back silently:
+for `myTAI` the answer is *"requested myTAI would need to go back to 2.3.7"*.
+And when no step-back can work, the resolver says why: `gglycan` needs
+`ggtangle >= 0.1.0`, every such `ggtangle` needs a `yulab.utils` that R 4.1.2
+cannot have, so the request is impossible on that platform.
+
 ## What the database holds after the milestone
 
 * every package version visible from each platform (CRAN snapshot + Bioc
