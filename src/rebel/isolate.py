@@ -25,7 +25,6 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
-import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -72,13 +71,11 @@ class Isolator:
         self.platform = plan.platform
         self.workdir = workdir or Path(tempfile.mkdtemp(prefix="rebel-isolate-"))
         self.lib = self.workdir / "site-library"
-        self._db_lock = threading.Lock()
 
     # -- requirements known to the database ---------------------------------------
 
     def _reqs(self, pv: PackageVersion, kind: str) -> set[str]:
-        with self._db_lock:
-            rows = self.db.apt_requirements(self.platform.name, pv.name, pv.version)
+        rows = self.db.apt_requirements(self.platform.name, pv.name, pv.version)
         return {r["apt"] for r in rows if r["kind"] == kind}
 
     def apt_for(self, name: str) -> list[str]:
@@ -106,10 +103,9 @@ class Isolator:
             self.docker.remove(name)
         return res.test_id
 
-    def test_one(self, name: str, image: str) -> tuple[str, bool, str]:
+    def test_one(self, name: str, image: str, apt: list[str]) -> tuple[str, bool, str]:
         pv = next(p for p in self.plan.packages if p.name == name)
         deps = closure(name, self.plan)
-        apt = self.apt_for(name)
         cname = f"rebel-iso-{uuid.uuid4().hex[:8]}"
         self.docker.start(cname, image, self.platform.arch)
         try:
@@ -142,20 +138,21 @@ class Isolator:
             report.test_id = self.build_library()
         image = baseline_image(self.docker, self.platform)
         names = only or [p.name for p in self.plan.packages]
+        apt = {n: self.apt_for(n) for n in names}  # database reads stay in this thread
         with ThreadPoolExecutor(self.jobs) as pool:
-            for name, ok, log in pool.map(lambda n: self.test_one(n, image), names):
+            for name, ok, log in pool.map(lambda n: self.test_one(n, image, apt[n]), names):
                 pv = next(p for p in self.plan.packages if p.name == name)
-                with self._db_lock:
-                    tid = self.db.record_test(self.platform.name, "isolate", [name],
-                                              Status.OK if ok else Status.FAILED,
-                                              log_tail="" if ok else log, r_packages={name: pv.version})
-                    if ok:
-                        self.db.confirm_build_requirements(self.platform.name, {name: pv.version}, tid)
-                        report.ok.append(name)
-                    else:
-                        cls = failures.classify(log)
-                        self.db.record_failure(self.platform.name, name, pv.version, cls, log)
-                        report.failed[name] = cls
-                        report.logs[name] = log
+                # results are consumed here, in the main thread (sqlite connection)
+                tid = self.db.record_test(self.platform.name, "isolate", [name],
+                                          Status.OK if ok else Status.FAILED,
+                                          log_tail="" if ok else log, r_packages={name: pv.version})
+                if ok:
+                    self.db.confirm_build_requirements(self.platform.name, {name: pv.version}, tid)
+                    report.ok.append(name)
+                else:
+                    cls = failures.classify(log)
+                    self.db.record_failure(self.platform.name, name, pv.version, cls, log)
+                    report.failed[name] = cls
+                    report.logs[name] = log
                 print(f"  {name}: {'ok' if ok else 'FAILED'}", flush=True)
         return report

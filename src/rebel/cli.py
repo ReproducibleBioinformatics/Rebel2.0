@@ -124,7 +124,7 @@ def cmd_isolate(db: Database, args) -> int:
         return cmd_resolve(db, args)
     workdir = Path(args.workdir) / plan.platform.name if args.workdir else None
     iso = Isolator(db, _docker(), plan, jobs=args.jobs, workdir=workdir)
-    report = iso.run(only=args.only or None, reuse_library=bool(args.only))
+    report = iso.run(only=args.only or None, reuse_library=bool(args.only) or args.reuse_library)
     print(f"isolation: {len(report.ok)} ok, {len(report.failed)} failed"
           + (f" (library from verify test #{report.test_id})" if report.test_id else ""))
     for name, cls in report.failed.items():
@@ -240,6 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--jobs", type=int, default=4)
     i.add_argument("--only", nargs="+", help="re-test these packages, reusing the library of the last run")
     i.add_argument("--workdir", default=".rebel-cache/isolate", help="where the compiled library is kept")
+    i.add_argument("--reuse-library", action="store_true", help="reuse the compiled library of the last run")
     i.set_defaults(func=cmd_isolate)
 
     v = with_request(sub.add_parser("verify", help="clean rebuild of the plan; stores the full manifest"))
