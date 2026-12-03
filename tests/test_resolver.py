@@ -185,3 +185,15 @@ def test_impact_lists_rebuilds_and_reloads(db):
     assert {"sf", "s2", "units"} <= set(got["rebuild"])  # LinkingTo: Rcpp
     assert "Rcpp" not in got["rebuild"] + got["reload"]
     assert impact(db, PLATFORM.name, "DBI") == {"rebuild": [], "reload": ["sf"]}
+
+
+def test_learned_r_requirement_steps_back_the_package(db):
+    """objLike 5.0.2 compiles only on R >= 4.4 (uses a new C API) but its DESCRIPTION
+    does not say so. Once learned, the resolver takes the next older version."""
+    archive = FakeArchive()
+    _, plan = _resolve(db, "usesObjLike", archive=archive)
+    assert plan.versions["objLike"] == "5.0.2"
+    db.add_learned_constraint(PLATFORM.name, "objLike", "5.0.2", "R", ">=", "4.4",
+                              evidence="Rf_allocLang was not declared in this scope")
+    _, plan = _resolve(db, "usesObjLike", archive=archive)
+    assert plan.ok and plan.versions["objLike"] == "4.1.0"

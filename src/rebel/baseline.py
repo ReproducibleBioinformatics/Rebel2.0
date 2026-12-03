@@ -81,12 +81,16 @@ log="/rebel/logs/$name.log"
 src="/rebel/src/${name}_${version}.tar.gz"
 check() { Rscript -e "q(status = !(packageVersion('$name') == package_version('$version')))" >/dev/null 2>&1; }
 if check; then echo ok >"/rebel/status/$name"; exit 0; fi   # already there (resumed run)
+lib=$(Rscript -e 'cat(.libPaths()[1])')
 {
+  # a tarball left half-downloaded by an interrupted run is discarded
+  [ -f "$src" ] && ! gzip -t "$src" 2>/dev/null && rm -f "$src"
   for url in "$@"; do
     [ -f "$src" ] && break
     echo "REBEL: $name $version from $url"
-    curl -fsSL "$url" -o "$src" || rm -f "$src"
+    if curl -fsSL "$url" -o "$src.part" && gzip -t "$src.part"; then mv "$src.part" "$src"; else rm -f "$src.part"; fi
   done
+  rm -rf "$lib/00LOCK-$name"   # lock left by an interrupted install
   R CMD INSTALL "$src"
 } >"$log" 2>&1
 if Rscript -e "q(status = !(packageVersion('$name') == package_version('$version')))" >>"$log" 2>&1; then

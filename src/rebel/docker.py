@@ -134,7 +134,20 @@ class Docker:
         return _run([self.bin, "inspect", name]).exit_code == 0
 
     def exec(self, name: str, script: str, timeout: float | None = None) -> Result:
-        return _run([self.bin, "exec", "-i", name, "bash", "-s"], script, timeout)
+        # Current machine settings win over those the container was started with
+        # (e.g. a proxy port that changed after a restart).
+        env = [x for k, v in self.config.env.items() for x in ("-e", f"{k}={v}")]
+        return _run([self.bin, "exec", "-i", *env, name, "bash", "-s"], script, timeout)
+
+    def is_running(self, name: str) -> bool:
+        res = _run([self.bin, "inspect", "-f", "{{.State.Running}}", name])
+        return res.exit_code == 0 and res.output.strip() == "true"
+
+    def resume(self, name: str) -> None:
+        """Start again a stopped container (its filesystem, e.g. installed packages, is kept)."""
+        res = _run([self.bin, "start", name])
+        if res.exit_code != 0:
+            raise RuntimeError(f"cannot restart {name}:\n{res.output}")
 
     def remove(self, name: str) -> None:
         _run([self.bin, "rm", "-f", name])

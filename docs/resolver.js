@@ -107,8 +107,8 @@ function topoWaves(selected) {
 // A package A has no fitting version: step back the package B whose constraint
 // blocks every usable A, to the newest older B whose own need on A can be met.
 // Requested packages are never stepped back; a hint says which version would work.
-function unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned) {
-  const usable = cands.filter((a) => fits(a, [], rVersion));
+function unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned, ok) {
+  const usable = cands.filter((a) => ok(a, []));
   if (!usable.length) return false;
   const reqsOn = known.get(name) || [];
   const blockers = reqsOn.filter(({ req }) => !usable.some((a) => satisfiesVersion(a.version, req.op, req.version)));
@@ -123,7 +123,7 @@ function unblock(name, cands, known, selected, roots, byName, banned, rVersion, 
     const older = (byName.get(blocker) || []).filter((c) => compareVersions(c.version, current.version) < 0);
     let found = null;
     for (const o of older) {
-      if (bannedB.has(o.version) || !fits(o, blockerReqs, rVersion)) continue;
+      if (bannedB.has(o.version) || !ok(o, blockerReqs)) continue;
       const needs = o.deps.concat(learned.get(`${o.name}@${o.version}`) || []).filter((d) => d.name === name);
       if (viable.some((a) => needs.every((r) => satisfiesVersion(a.version, r.op, r.version)))) { found = o; break; }
     }
@@ -153,6 +153,15 @@ function resolve(byName, request, platform, learned = new Map(), preferred = {},
   // request: [{name, ecosystem|null}]; learned: "name@version" -> [{name, op, version}] (constrain, never add)
   const roots = new Map(request.map((s) => [s.name, s]));
   const rVersion = platform.r_version;
+  // learned constraints on R itself (undeclared in DESCRIPTION) apply to the candidate
+  const learnedR = new Map(), learnedDeps = new Map();
+  for (const [k, v] of learned) {
+    learnedR.set(k, v.filter((d) => d.name === "R"));
+    learnedDeps.set(k, v.filter((d) => d.name !== "R"));
+  }
+  learned = learnedDeps;
+  const ok = (c, reqs) => fits(c, reqs, rVersion) &&
+    (learnedR.get(`${c.name}@${c.version}`) || []).every((r) => satisfiesVersion(rVersion, r.op, r.version));
   let selected = new Map();
   let known = new Map(); // name -> [{req, src}]
   const banned = new Map();
@@ -174,13 +183,13 @@ function resolve(byName, request, platform, learned = new Map(), preferred = {},
       if (!cands.length) { missing.set(name, requiredBy.get(name) || []); continue; }
       const reqs = (known.get(name) || []).map((x) => x.req);
       const bannedN = banned.get(name) || new Set();
-      const fit = cands.filter((c) => !bannedN.has(c.version) && fits(c, reqs, rVersion));
+      const fit = cands.filter((c) => !bannedN.has(c.version) && ok(c, reqs));
       const prev = selected.get(name);
       const safe = fit.find((c) => c.version === preferred[name]) || null;
       let pick = prev && fit.includes(prev) ? prev : (safe || fit[0] || null);
       if (!pick) {
         const hints = [];
-        if (unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned)) steppedBack = true;
+        if (unblock(name, cands, known, selected, roots, byName, banned, rVersion, downgrades, hints, learned, ok)) steppedBack = true;
         const c = explain(name, cands, reqs, requiredBy.get(name) || [], rVersion);
         if (hints.length) c.reason += "; " + hints.join("; ");
         conflicts.push(c);
@@ -210,7 +219,7 @@ function resolve(byName, request, platform, learned = new Map(), preferred = {},
     const reqs = (known.get(c.name) || []).map((x) => x.req);
     const bannedN = banned.get(c.name) || new Set();
     const newer = (byName.get(c.name) || []).filter((o) => compareVersions(o.version, c.version) > 0 &&
-      !bannedN.has(o.version) && fits(o, reqs, rVersion) && depsSatisfiable(o, byName, rVersion));
+      !bannedN.has(o.version) && ok(o, reqs) && depsSatisfiable(o, byName, rVersion));
     if (newer.length) held.push(`${c.name}: verified ${c.version} kept (newer untested: ${newer[0].version})`);
   }
   const rb = new Map([...result.requiredBy].map(([k, v]) => [k, [...new Set(v)].sort()]));

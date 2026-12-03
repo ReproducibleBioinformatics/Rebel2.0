@@ -102,7 +102,7 @@ class Resolver:
         for pv in self.archive.walk(name, known):
             self.db.add_package_versions([pv])
             cands.append(pv)
-            if _satisfies(pv, reqs, platform.r_version):
+            if self._ok(pv, reqs, platform.r_version):
                 self.archive_log.append(f"{name}: no current version fits, using archived {pv.version}")
                 return pv
         self.db.set_archive_walked(name)
@@ -117,6 +117,9 @@ class Resolver:
         roots = {s.name: s for s in specs}
         r_version = platform.r_version
         learned = self.db.learned_constraints(platform.name)
+        # learned constraints on R itself ("Deriv 4.2.0 needs R >= 4.4", undeclared in DESCRIPTION)
+        self._learned_r = {k: [r for r in v if r.name == "R"] for k, v in learned.items()}
+        learned = {k: [r for r in v if r.name != "R"] for k, v in learned.items()}
         preferred: dict[str, str] = {}
         if self.prefer_verified:
             preferred = self.db.verified_packages(platform.name) | self.db.isolated_packages(platform.name)
@@ -146,7 +149,7 @@ class Resolver:
                 if not cands:
                     plan.missing[name] = required_by[name]
                     continue
-                fit = [c for c in cands if c.version not in banned[name] and _satisfies(c, reqs, r_version)]
+                fit = [c for c in cands if c.version not in banned[name] and self._ok(c, reqs, r_version)]
                 if not fit and (old := self._from_archive(name, cands, reqs, platform)):
                     cands.sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
                     fit = [old]
@@ -183,10 +186,17 @@ class Resolver:
             reqs = [r for r, _ in known[pv.name]]
             newer = [c for c in by_name.get(pv.name, [])
                      if rversion.compare(c.version, pv.version) > 0 and c.version not in banned[pv.name]
-                     and _satisfies(c, reqs, r_version) and _deps_satisfiable(c, by_name, r_version)]
+                     and self._ok(c, reqs, r_version) and _deps_satisfiable(c, by_name, r_version)]
             if newer:
                 plan.held.append(f"{pv.name}: verified {pv.version} kept (newer untested: {newer[0].version})")
         return plan
+
+    def _ok(self, pv: PackageVersion, reqs: list[Requirement], r_version: str) -> bool:
+        """``_satisfies`` plus what installs taught us about the R this version really needs."""
+        if not _satisfies(pv, reqs, r_version):
+            return False
+        return all(rversion.satisfies(r_version, r.op, r.version)
+                   for r in getattr(self, "_learned_r", {}).get((pv.name, pv.version), []))
 
     def _removed_from_cran(self, name, roots, by_name, reqs, platform) -> bool:
         """A package absent from every index may have been removed from CRAN: its
@@ -200,7 +210,7 @@ class Resolver:
             self.db.add_package_versions([pv])
             by_name[name].append(pv)
             found = True
-            if _satisfies(pv, reqs, platform.r_version):
+            if self._ok(pv, reqs, platform.r_version):
                 self.archive_log.append(f"{name}: no longer on CRAN, using archived {pv.version}")
                 by_name[name].sort(key=lambda c: rversion.parse_version(c.version), reverse=True)
                 return True
@@ -233,7 +243,7 @@ class Resolver:
         Requested packages are not changed; ``hints`` gets the version that would work.
         """
         r_version = platform.r_version
-        usable = [a for a in cands if _satisfies(a, [], r_version)]  # versions R accepts
+        usable = [a for a in cands if self._ok(a, [], r_version)]  # versions R accepts
         if not usable:
             return False
         blockers = [
@@ -250,7 +260,7 @@ class Resolver:
                 continue
             blocker_reqs = [r for r, _ in known[blocker]]
             for older in self._older_versions(blocker, by_name, current.version):
-                if older.version in banned[blocker] or not _satisfies(older, blocker_reqs, r_version):
+                if older.version in banned[blocker] or not self._ok(older, blocker_reqs, r_version):
                     continue
                 needs = [r for r in older.runtime_deps + self.db.learned_constraints(platform.name).get(
                     (older.name, older.version), []) if r.name == name]

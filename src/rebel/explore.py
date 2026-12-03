@@ -64,6 +64,8 @@ class Explorer:
         if not self.docker.exists(self.container):
             image = baseline_image(self.docker, self.platform)
             self.docker.start(self.container, image, self.platform.arch)
+        elif not self.docker.is_running(self.container):
+            self.docker.resume(self.container)  # e.g. after a machine restart: resume, do not rebuild
         # Always (re)write the helper, so a fixed script applies to a running container.
         setup = "mkdir -p /rebel/logs /rebel/src /rebel/status\ncat > /rebel/install_one.sh <<'REBEL_EOF'\n" \
                 + INSTALL_ONE + "REBEL_EOF\nchmod +x /rebel/install_one.sh\n"
