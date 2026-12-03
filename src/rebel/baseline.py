@@ -54,6 +54,10 @@ def use_snapshot(snapshot: str) -> str:
     )
 
 
+# a stalled download must fail and retry, not hang the build for hours
+APT_NET = "-o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 -o Acquire::Retries=3"
+
+
 def apt_install(packages: list[str], snapshot: str = "") -> str:
     """Install apt packages, from the platform's dated snapshot when it has one."""
     if not packages:
@@ -62,7 +66,7 @@ def apt_install(packages: list[str], snapshot: str = "") -> str:
     return (
         "export DEBIAN_FRONTEND=noninteractive && "
         + (use_snapshot(snapshot) if snapshot else "")
-        + f"apt-get update -q && apt-get install -y -q --no-install-recommends {names}"
+        + f"apt-get {APT_NET} update -q && apt-get {APT_NET} install -y -q --no-install-recommends {names}"
     )
 
 
