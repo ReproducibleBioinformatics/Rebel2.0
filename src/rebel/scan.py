@@ -25,6 +25,7 @@ library is cached on the host for the dependants (cache only, never shipped).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -46,6 +47,25 @@ from rebel.sources.cran import BASE_PACKAGES
 SITE_LIB = "/usr/local/lib/R/site-library"
 Node = tuple[str, str]  # (name, version)
 
+# A build log that shows the version does not fit this R, whatever its DESCRIPTION says.
+_R_API_TOO_NEW = re.compile(r"'((?:Rf_|R_)\w+)' was not declared in this scope|undefined symbol: ((?:Rf_|R_)\w+)")
+_TOO_OLD = re.compile(r"a 'NAMESPACE' file is required")
+
+
+def r_limit(log: str, r_version: str) -> tuple[str, str, str] | None:
+    """``(op, R version, evidence)`` if the log shows the package version needs another R.
+
+    * it calls an R C API entry point this R does not have -> it needs a newer R;
+    * it has no NAMESPACE (written before R 3.0.0) -> it needs an older R.
+    The resolver then skips this version (learned constraint) and takes another one.
+    """
+    if m := _R_API_TOO_NEW.search(log):
+        major, minor = (int(x) for x in r_version.split(".")[:2])
+        return ">=", f"{major}.{minor + 1}.0", f"uses {m.group(1) or m.group(2)}, missing from R {r_version}"
+    if _TOO_OLD.search(log):
+        return "<", "3.0.0", "no NAMESPACE file: written for R < 3.0.0"
+    return None
+
 
 @dataclass
 class ScanReport:
@@ -55,6 +75,8 @@ class ScanReport:
     blocked: dict[Node, Node] = field(default_factory=dict)  # node -> failed dependency
     impossible: dict[str, str] = field(default_factory=dict)  # root -> resolver reason
     rule_fixes: dict[Node, list[str]] = field(default_factory=dict)
+    learned: dict[Node, str] = field(default_factory=dict)  # node -> R constraint learned by rule
+    passes: int = 0
     inconsistent: int = 0  # nodes seen with different dependency versions in different plans
     seconds: float = 0
 
@@ -66,6 +88,7 @@ class ScanReport:
             "failed": {key(n): c for n, c in self.failed.items()},
             "blocked": {key(n): key(d) for n, d in self.blocked.items()},
             "rule_fixes": {key(n): a for n, a in self.rule_fixes.items()},
+            "learned": {key(n): c for n, c in self.learned.items()}, "passes": self.passes,
             "inconsistent": self.inconsistent, "seconds": round(self.seconds),
         }
 
@@ -158,7 +181,9 @@ class Scanner:
             if ok or not self.index or len(added) >= self.max_rule_rounds * 2:
                 break
             new = []
-            for hit in self.index.explain(log):
+            hits = self.index.explain(log)
+            own = [h for h in hits if h["missing"].startswith("deb:") and h["apt"]]
+            for hit in own or hits:  # the package's own "deb:" suggestion beats a file lookup
                 for a in hit["apt"][:1]:
                     if a not in apt and a not in added and a not in new:
                         new.append(a)
@@ -217,7 +242,7 @@ class Scanner:
 
     # -- the whole scan (main thread: all database writes) ------------------------------
 
-    def record(self, a: Attempt) -> int:
+    def record(self, a: Attempt, report: ScanReport | None = None) -> int:
         name, version = a.node
         p = self.platform.name
         tid = self.db.record_test(p, "isolate", [name], Status.OK if a.ok else Status.FAILED,
@@ -237,11 +262,52 @@ class Scanner:
                 self.db.add_file_requirement(p, name, version, "soname", soname, apt, tid)
         else:
             self.db.record_failure(p, name, version, failures.classify(a.log), a.log)
+            if lim := r_limit(a.log, self.platform.r_version):
+                op, rv, why = lim
+                self.db.add_learned_constraint(p, name, version, "R", op, rv, why, tid, decided_by="rule")
+                if report is not None:
+                    report.learned[a.node] = f"R {op} {rv}"
         return tid
 
-    def run(self, roots: list[str]) -> ScanReport:
+    def run(self, roots: list[str], max_passes: int = 3) -> ScanReport:
+        """Scan; when a rule learned that a version does not fit this R, re-plan and scan again
+        (only the new versions and their dependants are built: the rest is cached)."""
         t0 = time.monotonic()
         report = ScanReport()
+        self.learn_from_failures(report)
+        for _ in range(max_passes):
+            report.passes += 1
+            before = len(report.learned)
+            for f in ("roots", "nodes", "failed", "blocked", "impossible"):
+                getattr(report, f).clear()
+            report.inconsistent = 0
+            self.pv, self.deps, self.root_node = {}, {}, {}
+            self._pass(roots, report)
+            if len(report.learned) == before:
+                break
+            print(f"pass {report.passes}: {len(report.learned) - before} versions do not fit R "
+                  f"{self.platform.r_version}; re-planning", flush=True)
+        report.seconds = time.monotonic() - t0
+        return report
+
+    def learn_from_failures(self, report: ScanReport) -> None:
+        """Apply the R-limit rule to failures recorded before the rule existed."""
+        p = self.platform.name
+        done = {k for k, v in self.db.learned_constraints(p).items() if any(r.name == "R" for r in v)}
+        rows = self.db.conn.execute(
+            "SELECT t.id, r.name, r.version, t.log_tail FROM install_test t "
+            "JOIN test_r_package r ON r.test_id = t.id "
+            "WHERE t.platform = ? AND t.kind = 'isolate' AND t.status != 'ok'", (p,)).fetchall()
+        for tid, name, version, log in rows:
+            if (name, version) in done:
+                continue
+            if lim := r_limit(log or "", self.platform.r_version):
+                op, rv, why = lim
+                self.db.add_learned_constraint(p, name, version, "R", op, rv, why, tid, decided_by="rule")
+                report.learned[(name, version)] = f"R {op} {rv}"
+                done.add((name, version))
+
+    def _pass(self, roots: list[str], report: ScanReport) -> None:
         self.plan(roots, report)
         last = self.db.last_isolate_status(self.platform.name)
         state: dict[Node, str] = {}
@@ -274,7 +340,7 @@ class Scanner:
                 for fut in finished:
                     n = running.pop(fut)
                     a = fut.result()
-                    self.record(a)
+                    self.record(a, report)
                     state[n] = "ok" if a.ok else "failed"
                     if a.added:
                         report.rule_fixes[n] = a.added
@@ -290,5 +356,3 @@ class Scanner:
                 bad = next((d for d in self.closure(node) if state.get(d) != "ok"), None)
                 st = "ok" if bad is None else "blocked"
             report.roots[root] = st
-        report.seconds = time.monotonic() - t0
-        return report

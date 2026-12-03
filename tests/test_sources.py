@@ -94,3 +94,18 @@ def test_missing_items_autoconf_and_deb_suggestion():
     index = FileIndex({"h": {"udunits2.h": ["libudunits2-dev"]}, "pc": {}, "bin": {}})
     assert index.lookup("deb", "libudunits2-dev") == ["libudunits2-dev"]
     assert index.lookup("deb", "udunits2-devel") == []  # not a package of this distribution
+
+
+def test_r_limit_from_build_log():
+    from rebel.scan import r_limit
+    log = "Engine.cpp:855:21: error: 'Rf_allocLang' was not declared in this scope; did you mean"
+    assert r_limit(log, "4.3.3") == (">=", "4.4.0", "uses Rf_allocLang, missing from R 4.3.3")
+    assert r_limit("ERROR: a 'NAMESPACE' file is required", "4.3.3")[:2] == ("<", "3.0.0")
+    assert r_limit("ERROR: compilation failed", "4.3.3") is None
+
+
+def test_missing_program_cmake():
+    from rebel.contents import missing_items
+    assert ("bin", "cmake") in missing_items("error: RcppParallel requires cmake (>= 3.5); cmake was not found")
+    assert ("bin", "cmake") in missing_items("checking for cmake... no\n")
+    assert ("bin", "zlib") not in missing_items("checking for zlib.h... no")

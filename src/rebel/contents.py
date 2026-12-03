@@ -42,6 +42,8 @@ LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("bin", re.compile(r"Program '?([\w.+-]+)'? not found")),
     ("bin", re.compile(r"Cannot find ([\w.+-]+-config)\b")),
     ("bin", re.compile(r"\b([\w.+-]+-config) not found")),
+    ("bin", re.compile(r"\b([a-z][\w+-]*) was not found\b")),  # "cmake was not found"
+    ("bin", re.compile(r"checking for ([a-z][\w+-]*)\.\.\. no\b")),  # "checking for cmake... no"
     # autoconf: the configure step failed after this check (only used when the build failed)
     ("h", re.compile(r"checking for ([\w./+-]+\.h)\.\.\. no")),
     # the package itself names the Debian package (anticonf scripts: "* deb: libudunits2-dev")
