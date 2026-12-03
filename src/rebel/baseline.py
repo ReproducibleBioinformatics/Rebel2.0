@@ -91,7 +91,9 @@ lib=$(Rscript -e 'cat(.libPaths()[1])')
     if curl -fsSL "$url" -o "$src.part" && gzip -t "$src.part"; then mv "$src.part" "$src"; else rm -f "$src.part"; fi
   done
   rm -rf "$lib/00LOCK-$name"   # lock left by an interrupted install
-  R CMD INSTALL "$src"
+  # a package that hangs (e.g. a Tcl/Tk GUI waiting for a display) must not stall a batch
+  timeout --kill-after=60 "${REBEL_TIMEOUT:-3600}" R CMD INSTALL "$src" </dev/null
+  [ $? -eq 124 ] && echo "REBEL: timeout after ${REBEL_TIMEOUT:-3600}s"
 } >"$log" 2>&1
 if Rscript -e "q(status = !(packageVersion('$name') == package_version('$version')))" >>"$log" 2>&1; then
   echo ok >"/rebel/status/$name"

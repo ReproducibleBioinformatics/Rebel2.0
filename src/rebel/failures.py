@@ -23,7 +23,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
 
 
 def classify(log: str, timed_out: bool = False) -> str:
-    if timed_out:
+    if timed_out or "REBEL: timeout after" in log:
         return "timeout"
     for name, pattern in RULES:
         if pattern.search(log):
