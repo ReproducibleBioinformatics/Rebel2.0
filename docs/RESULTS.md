@@ -133,7 +133,7 @@ parallel; a failed package skips everything that depends on it.
 
 | | packages that install (out of 1,000) |
 |---|---|
-| bare `install.packages()`, same image, same CRAN, Bioconductor 3.18 | *being re-measured* |
+| bare `install.packages()`, same image, same CRAN, Bioconductor 3.18 | 400 (40.0%) |
 | REBEL 2.0 prototype, after the first full pass | 906 (90.6%) |
 | REBEL 2.0 prototype, after two triage rounds | **984 (98.4%)** |
 
@@ -143,6 +143,20 @@ comparable. The bare baseline is re-run under exactly the conditions above:
 the same baseline image (Ubuntu 24.04 + apt R, nothing else), current CRAN +
 Bioconductor 3.18, one root at a time in one shared container, no system
 packages added, success = the package loads.
+
+Why the 600 bare failures fail (classified from the logs):
+
+| cause | roots |
+|---|---|
+| a recommended package (mostly Matrix, MASS) in its current version needs R ≥ 4.4 | 341 |
+| missing system library or tool (no apt packages added) | 175 |
+| the package itself is not available for R 4.3.3 | 72 |
+| another dependency needs a newer R | 11 |
+| other | 1 |
+
+So on a stock distribution R, more than half of the bare failures are the
+"current CRAN assumes current R" problem that the resolver solves, and most of
+the rest are the system requirements the DB records.
 
 Before any build, the resolver finds 998 of the 1,000 solvable with R 4.3.3:
 `rmsb` needs a newer R in every version. `datanugget` was impossible too,
