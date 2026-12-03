@@ -155,12 +155,18 @@ class Scanner:
         return sorted(seen)
 
     def known_apt(self, node: Node) -> list[str]:
-        """Build requirements of the node + build and run-time requirements of its tree."""
+        """Build requirements of the node, run-time requirements of its tree, and build
+        requirements of its LinkingTo dependencies (their headers may include system headers).
+
+        Build requirements of other dependencies are not needed: they arrive compiled. Adding
+        them would also bring conflicting -dev packages together (RCurl's libcurl4-gnutls-dev
+        and curl's libcurl4-openssl-dev)."""
         def reqs(n: Node, kinds: tuple[str, ...]) -> set[str]:
             return {r["apt"] for r in self.db.apt_requirements(self.platform.name, *n) if r["kind"] in kinds}
         apt = reqs(node, ("build",))
+        linking = {r.name for r in self.pv[node].linking_to}
         for d in self.closure(node):
-            apt |= reqs(d, ("build", "runtime"))
+            apt |= reqs(d, ("build", "runtime") if d[0] in linking else ("runtime",))
         return sorted(apt)
 
     # -- one node (worker thread: no database access here) ---------------------------
@@ -175,26 +181,38 @@ class Scanner:
         start = time.monotonic()
         added: list[str] = []
         files: list[tuple[str, str, str]] = []
+        tried: set[str] = set()
+        rounds = 0
         while True:
             try:
                 ok, log, runtime, recipe = self._install(node, image, sorted(set(apt) | set(added)))
             except Exception as e:  # infrastructure error: a failed attempt, not a crashed scan
-                ok, log, runtime, recipe = False, f"REBEL: harness error: {e!r}", [], 
-            if ok or not self.index or len(added) >= self.max_rule_rounds * 2:
+                ok, log, runtime, recipe = False, f"REBEL: harness error: {e!r}", [], ""
+            if ok or not self.index or rounds >= self.max_rule_rounds * 2:
                 break
-            new = []
+            if log.startswith("REBEL: apt-get failed") and added:
+                tried.add(added.pop())  # the last guess broke apt (a conflict): drop it, try the next
+                if files and files[-1][2] in tried:
+                    files.pop()
+                rounds += 1
+                if rounds > self.max_rule_rounds * 2:
+                    break
+                continue
             hits = self.index.explain(log)
             own = [h for h in hits if h["missing"].startswith("deb:") and h["apt"]]
+            pick = None
             for hit in own or hits:  # the package's own "deb:" suggestion beats a file lookup
-                for a in hit["apt"][:1]:
-                    if a not in apt and a not in added and a not in new:
-                        new.append(a)
-                        kind, fname = hit["missing"].split(":", 1)
-                        if kind in FILE_KINDS:
-                            files.append((FILE_KINDS[kind], fname, a))
-            if not new:
+                a = next((x for x in hit["apt"] if x not in apt and x not in added and x not in tried), None)
+                if a:
+                    pick = a
+                    kind, fname = hit["missing"].split(":", 1)
+                    if kind in FILE_KINDS:
+                        files.append((FILE_KINDS[kind], fname, a))
+                    break
+            if pick is None:
                 break
-            added += new  # the file index names the missing file's package: retry with it
+            added.append(pick)  # one guess at a time: the file index names the missing file's package
+            rounds += 1
         return Attempt(node, ok, log, added, files, runtime, time.monotonic() - start, recipe)
 
     def _install(self, node: Node, image: str, apt: list[str]) -> tuple[bool, str, list[list[str]], str]:
