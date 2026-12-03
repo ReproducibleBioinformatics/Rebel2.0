@@ -55,10 +55,13 @@ class WaveReport:
 
 
 class Explorer:
-    def __init__(self, db: Database, docker: Docker, platform: Platform, plan: Plan, jobs: int = 4):
+    def __init__(self, db: Database, docker: Docker, platform: Platform, plan: Plan, jobs: int = 4,
+                 container: str = ""):
+        """``container``: reuse a named container (e.g. a batch run whose plan changed after
+        triage); packages already installed at the planned version are skipped."""
         self.db, self.docker, self.platform, self.plan, self.jobs = db, docker, platform, plan, jobs
         key = json.dumps([platform.name, sorted(plan.versions.items())])
-        self.container = "rebel-try-" + hashlib.sha256(key.encode()).hexdigest()[:12]
+        self.container = container or "rebel-try-" + hashlib.sha256(key.encode()).hexdigest()[:12]
 
     def ensure_container(self) -> None:
         if not self.docker.exists(self.container):

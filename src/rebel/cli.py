@@ -113,7 +113,7 @@ def cmd_try(db: Database, args) -> int:
     plan = _plan(db, args)
     if not plan.ok:
         return cmd_resolve(db, args)
-    ex = Explorer(db, _docker(), plan.platform, plan, jobs=args.jobs)
+    ex = Explorer(db, _docker(), plan.platform, plan, jobs=args.jobs, container=args.container or "")
     if args.discard:
         ex.discard()
         print(f"removed {ex.container}")
@@ -139,7 +139,8 @@ def cmd_fix(db: Database, args) -> int:
         record_fix(db, plan.platform.name, pv, args.apt, "isolation")
         print(f"{args.for_package}: recorded {' '.join(args.apt)}; run 'rebel isolate --only {args.for_package}'")
         return 0
-    Explorer(db, _docker(), plan.platform, plan).fix(args.for_package, args.apt)
+    Explorer(db, _docker(), plan.platform, plan, container=getattr(args, "container", "") or "").fix(
+        args.for_package, args.apt)
     print(f"{args.for_package}: added {' '.join(args.apt)}; run 'rebel try' again")
     return 0
 
@@ -294,6 +295,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--keep-going", action="store_true",
                    help="do not stop at failures: skip their dependants and continue (batch runs)")
     t.add_argument("--report", help="write installed / failed / skipped and failure logs to this JSON file")
+    t.add_argument("--container", help="reuse this exploration container (e.g. after the plan changed)")
     t.set_defaults(func=cmd_try)
 
     f = with_request(sub.add_parser("fix", help="add apt packages as the fix for a failed package"))
