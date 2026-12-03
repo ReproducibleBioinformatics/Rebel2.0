@@ -109,3 +109,9 @@ def test_missing_program_cmake():
     assert ("bin", "cmake") in missing_items("error: RcppParallel requires cmake (>= 3.5); cmake was not found")
     assert ("bin", "cmake") in missing_items("checking for cmake... no\n")
     assert ("bin", "zlib") not in missing_items("checking for zlib.h... no")
+
+
+def test_more_missing_patterns():
+    from rebel.contents import missing_items
+    assert ("pc", "fftw3") in missing_items("Package 'fftw3', required by 'virtual:world', not found")
+    assert ("bin", "cmake") in missing_items("foo\ncmake not found\nbar")

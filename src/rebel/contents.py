@@ -35,6 +35,7 @@ _MULTIARCH = re.compile(r"^usr/include/(?:x86_64|aarch64|arm|i386|powerpc64le|s3
 LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("pc", re.compile(r"Package '?([\w.+-]+?)'?,? (?:required by .*?, )?was not found in the pkg-config search path")),
     ("pc", re.compile(r"No package '([\w.+-]+)' found")),
+    ("pc", re.compile(r"Package '([\w.+-]+)', required by '[^']*', not found")),
     ("pc", re.compile(r"Dependency '?([\w.+-]+)'? is required but not found")),
     ("pc", re.compile(r"(?:Run-time|Build-time)? ?dependency ([\w.+-]+) found: NO")),
     ("h", re.compile(r"fatal error: ([\w./+-]+\.h(?:pp)?): No such file or directory")),
@@ -42,7 +43,8 @@ LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("bin", re.compile(r"Program '?([\w.+-]+)'? not found")),
     ("bin", re.compile(r"Cannot find ([\w.+-]+-config)\b")),
     ("bin", re.compile(r"\b([\w.+-]+-config) not found")),
-    ("bin", re.compile(r"\b([a-z][\w+-]*) was not found\b")),  # "cmake was not found"
+    ("bin", re.compile(r"\b([a-z][\w+-]*) was not found\b")),
+    ("bin", re.compile(r"(?m)^([a-z][\w+-]*) not found\s*$")),  # "cmake not found"  # "cmake was not found"
     ("bin", re.compile(r"checking for ([a-z][\w+-]*)\.\.\. no\b")),  # "checking for cmake... no"
     # autoconf: the configure step failed after this check (only used when the build failed)
     ("h", re.compile(r"checking for ([\w./+-]+\.h)\.\.\. no")),
@@ -145,9 +147,9 @@ class FileIndex:
         if name in table:
             return _rank(table[name], kind)
         if kind == "h":  # "parser.h" may be reported without its directory
-            hits = sorted(k for k in table if k.endswith("/" + name))
-            if len(hits) == 1:
-                return _rank(table[hits[0]], kind)
+            hits = sorted((k for k in table if k.endswith("/" + name)), key=lambda k: (k.count("/"), k))
+            if hits and (len(hits) == 1 or hits[0].count("/") < hits[1].count("/")):
+                return _rank(table[hits[0]], kind)  # the shallowest path: tcl8.6/tk.h, not .../generic/tk.h
         return []
 
     def explain(self, log: str) -> list[dict]:

@@ -50,6 +50,8 @@ Node = tuple[str, str]  # (name, version)
 # A build log that shows the version does not fit this R, whatever its DESCRIPTION says.
 _R_API_TOO_NEW = re.compile(r"'((?:Rf_|R_)\w+)' was not declared in this scope|undefined symbol: ((?:Rf_|R_)\w+)")
 _TOO_OLD = re.compile(r"a 'NAMESPACE' file is required")
+# the compiler error is inside the headers of a LinkingTo dependency: this version needs an older one
+_DEP_HEADER_ERROR = re.compile(r"site-library/([A-Za-z][\w.]*)/include/[^\s:]+:\d+:\d+: error:")
 
 
 def r_limit(log: str, r_version: str) -> tuple[str, str, str] | None:
@@ -248,13 +250,13 @@ class Scanner:
         tid = self.db.record_test(p, "isolate", [name], Status.OK if a.ok else Status.FAILED,
                                   duration_s=a.seconds, dockerfile=a.recipe,
                                   log_tail="" if a.ok else a.log, r_packages={name: version})
-        for apt in a.added:
-            self.db.add_apt_requirement(p, name, version, apt, "build", decided_by="rule",
-                                        evidence="file index: ships a file the failure log named as missing",
-                                        test_id=tid if a.ok else None)
-        for kind, fname, apt in a.files:
-            self.db.add_file_requirement(p, name, version, kind, fname, apt, tid if a.ok else None)
-        if a.ok:
+        if a.ok:  # a rule fix is knowledge only once the install passed with it
+            for apt in a.added:
+                self.db.add_apt_requirement(p, name, version, apt, "build", decided_by="rule",
+                                            evidence="file index: ships a file the failure log named as missing",
+                                            test_id=tid)
+            for kind, fname, apt in a.files:
+                self.db.add_file_requirement(p, name, version, kind, fname, apt, tid)
             self.db.confirm_build_requirements(p, {name: version}, tid)
             for soname, apt in a.runtime:
                 self.db.add_apt_requirement(p, name, version, apt, "runtime", evidence=f"links {soname}",
@@ -267,6 +269,15 @@ class Scanner:
                 self.db.add_learned_constraint(p, name, version, "R", op, rv, why, tid, decided_by="rule")
                 if report is not None:
                     report.learned[a.node] = f"R {op} {rv}"
+            elif m := _DEP_HEADER_ERROR.search(a.log):
+                dep = m.group(1)
+                dv = next((v for d, v in self.closure(a.node) if d == dep), None)
+                if dv and dep != name:
+                    self.db.add_learned_constraint(p, name, version, dep, "<", dv,
+                                                   f"does not compile against the headers of {dep} {dv}",
+                                                   tid, decided_by="rule")
+                    if report is not None:
+                        report.learned[a.node] = f"{dep} < {dv}"
         return tid
 
     def run(self, roots: list[str], max_passes: int = 3) -> ScanReport:
@@ -283,6 +294,7 @@ class Scanner:
             report.inconsistent = 0
             self.pv, self.deps, self.root_node = {}, {}, {}
             self._pass(roots, report)
+            self.retry_failed = False  # later passes build only the versions the new constraints chose
             if len(report.learned) == before:
                 break
             print(f"pass {report.passes}: {len(report.learned) - before} versions do not fit R "
