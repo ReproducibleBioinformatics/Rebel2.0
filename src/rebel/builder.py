@@ -37,6 +37,10 @@ INSTALL_R = r"""#!/usr/bin/env bash
 set -euo pipefail
 cd /opt/rebel
 mkdir -p src logs
+# a JDK needs R CMD javareconf; xvfb gives packages that open a window at install a display
+if command -v javac >/dev/null; then R CMD javareconf >/dev/null 2>&1 || true; fi
+XVFB=""; if command -v xvfb-run >/dev/null; then XVFB="xvfb-run -a"; fi
+export XVFB
 install_one() {
   wave="$1"; name="$2"; version="$3"; shift 3   # remaining arguments: source URLs
   src="bundle/r/${name}_${version}.tar.gz"
@@ -44,7 +48,7 @@ install_one() {
     src="src/${name}_${version}.tar.gz"
     for url in "$@"; do [ -f "$src" ] && break; curl -fsSL "$url" -o "$src" || rm -f "$src"; done
   fi
-  if ! R CMD INSTALL "$src" >"logs/$name.log" 2>&1; then
+  if ! $XVFB R CMD INSTALL "$src" >"logs/$name.log" 2>&1; then
     echo "REBEL-FAILED: $name $version"; tail -n 40 "logs/$name.log"; return 1
   fi
   echo "REBEL-OK: $name $version"

@@ -49,6 +49,7 @@ class Plan:
     conflicts: list[Conflict] = field(default_factory=list)
     downgrades: list[str] = field(default_factory=list)  # dependencies stepped back, and why
     held: list[str] = field(default_factory=list)  # kept at a verified version although a newer one fits
+    warnings: list[str] = field(default_factory=list)  # known relations (group tests) touching this plan
 
     @property
     def ok(self) -> bool:
@@ -180,6 +181,11 @@ class Resolver:
             if stable:
                 break
         plan.packages, plan.waves = topo_waves(selected)
+        chosen = {pv.name: pv.version for pv in plan.packages}
+        for members in self.db.group_conflicts(platform.name):  # relations learned by group tests
+            if all(chosen.get(n) == v for n, v in members.items()):
+                what = ", ".join(f"{n} {v}" for n, v in sorted(members.items()))
+                plan.warnings.append(f"known group problem: {what} (see rebel group / group_conflict)")
         for pv in plan.packages:  # report what the safe path kept back
             if preferred.get(pv.name) != pv.version:
                 continue

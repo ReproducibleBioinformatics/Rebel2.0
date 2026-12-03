@@ -98,6 +98,8 @@ def cmd_resolve(db: Database, args) -> int:
             print(f"STEPPED BACK {d}")
         for h in plan.held:
             print(f"HELD {h}")
+        for w in plan.warnings:
+            print(f"WARNING {w}")
         for p in plan.packages:
             print(f"  {p.name} {p.version} [{p.ecosystem.value}]")
         for name, by in plan.missing.items():
@@ -213,6 +215,27 @@ def cmd_impact(db: Database, args) -> int:
     print("promote the new version with a group build, e.g.:")
     print(f"  rebel verify {args.platform} --newest {' '.join(got['rebuild'] + got['reload']) or args.package}")
     return 0
+
+
+def cmd_group(db: Database, args) -> int:
+    from rebel.contents import FileIndex
+    from rebel.group import GroupTester
+    from rebel.scan import Scanner
+    from rebel.sources.archive import CranArchive
+
+    index = FileIndex.load(Path(args.file_index)) if args.file_index else None
+    roots = list(args.packages)
+    scanner = Scanner(db, _docker(), db.get_platform(args.platform), Path(args.cache), args.jobs, index,
+                      timeout=args.timeout, archive=CranArchive())
+    report = GroupTester(scanner).run(roots)
+    counts: dict[str, int] = {}
+    for st in report.loads.values():
+        counts[st] = counts.get(st, 0) + 1
+    print(f"groups: {[len(g) for g in report.groups]}; incompatibilities: {len(report.conflicts)}; "
+          f"loads: {counts}; {report.seconds / 3600:.1f} h")
+    if args.report:
+        Path(args.report).write_text(json.dumps(report.to_json(), indent=1))
+    return 0 if counts.get("ok", 0) == len(roots) else 1
 
 
 def cmd_scan(db: Database, args) -> int:
@@ -383,6 +406,17 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--timeout", type=int, default=3600, help="seconds per package install")
     sc.add_argument("--report", help="write the scan report to this JSON file")
     sc.set_defaults(func=cmd_scan)
+
+    gr = sub.add_parser("group", help="all packages together: partition by incompatibility, build, load")
+    gr.add_argument("platform")
+    gr.add_argument("packages", nargs="*")
+    gr.add_argument("--packages-file", help="read more package names from a file (one per line)")
+    gr.add_argument("--jobs", type=int, default=4)
+    gr.add_argument("--cache", default=".rebel-cache/scan", help="compiled libraries (shared with scan)")
+    gr.add_argument("--file-index", help="distribution file index: enables the rule fix while building")
+    gr.add_argument("--timeout", type=int, default=3600, help="seconds per package install")
+    gr.add_argument("--report", help="write the group report to this JSON file")
+    gr.set_defaults(func=cmd_group)
 
     e = sub.add_parser("export", help="write the database as JSON (GitHub Pages, Zenodo)")
     e.add_argument("out")

@@ -45,6 +45,9 @@ from rebel.resolver import Resolver
 from rebel.sources.cran import BASE_PACKAGES
 
 SITE_LIB = "/usr/local/lib/R/site-library"
+# a JDK needs R CMD javareconf; xvfb gives packages that open a window at install a display
+INSTALL_ENV = ("command -v javac >/dev/null && R CMD javareconf >/dev/null 2>&1\n"
+               "XVFB=''; command -v xvfb-run >/dev/null && XVFB='xvfb-run -a'\n")
 Node = tuple[str, str]  # (name, version)
 
 # A build log that shows the version does not fit this R, whatever its DESCRIPTION says.
@@ -130,19 +133,26 @@ class Scanner:
                 report.impossible[root] = "; ".join(reasons)[:500]
                 report.roots[root] = "impossible"
                 continue
-            v = plan.versions
             name = PackageSpec.parse(root).name
-            self.root_node[root] = (name, v[name])
-            for p in plan.packages:
-                node = (p.name, p.version)
-                deps = sorted({(r.name, v[r.name]) for r in p.runtime_deps
-                               if r.name in v and r.name not in BASE_PACKAGES and r.name != p.name})
-                if node in self.deps:
-                    report.inconsistent += self.deps[node] != deps
-                    continue
-                self.pv[node], self.deps[node] = p, deps
+            self.root_node[root] = (name, plan.versions[name])
+            report.inconsistent += self.add_plan(plan)
             if i % 100 == 0:
                 print(f"resolved {i}/{len(roots)}", flush=True)
+
+    def add_plan(self, plan) -> int:
+        """Add the package versions of a resolver plan as nodes; return how many were already
+        known with other dependency versions (a version's dependencies differ between plans)."""
+        v = plan.versions
+        inconsistent = 0
+        for p in plan.packages:
+            node = (p.name, p.version)
+            deps = sorted({(r.name, v[r.name]) for r in p.runtime_deps
+                           if r.name in v and r.name not in BASE_PACKAGES and r.name != p.name})
+            if node in self.deps:
+                inconsistent += self.deps[node] != deps
+                continue
+            self.pv[node], self.deps[node] = p, deps
+        return inconsistent
 
     def closure(self, node: Node) -> list[Node]:
         seen: set[Node] = set()
@@ -177,6 +187,25 @@ class Scanner:
     def cached(self, node: Node) -> bool:
         return (self._lib(node) / node[0] / "DESCRIPTION").exists()
 
+    def baseline(self) -> str:
+        return baseline_image(self.docker, self.platform)
+
+    def copy_libs(self, cname: str, nodes: list[Node]) -> str:
+        """Copy the compiled libraries of ``nodes`` into the container; '' or the error."""
+        if not nodes:
+            return ""
+        args = ["tar", "-cf", "-"]
+        for d in nodes:
+            args += ["-C", str(self._lib(d)), d[0]]
+        tar = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cp = subprocess.run([self.docker.bin, "cp", "-", f"{cname}:{SITE_LIB}"], stdin=tar.stdout,
+                            capture_output=True, text=True)
+        tar.wait()
+        if cp.returncode or tar.returncode:
+            err = (tar.stderr.read().decode() if tar.stderr else "") + cp.stderr
+            return "REBEL: could not copy the compiled dependencies\n" + err[-2000:]
+        return ""
+
     def test(self, node: Node, image: str, apt: list[str]) -> Attempt:
         start = time.monotonic()
         added: list[str] = []
@@ -199,7 +228,7 @@ class Scanner:
                     break
                 continue
             hits = self.index.explain(log)
-            own = [h for h in hits if h["missing"].startswith("deb:") and h["apt"]]
+            own = [h for h in hits if h["missing"].startswith(("apt:", "deb:")) and h["apt"]]
             pick = None
             for hit in own or hits:  # the package's own "deb:" suggestion beats a file lookup
                 a = next((x for x in hit["apt"] if x not in apt and x not in added and x not in tried), None)
@@ -223,17 +252,8 @@ class Scanner:
         cname = f"rebel-scan-{uuid.uuid4().hex[:8]}"
         self.docker.start(cname, image, self.platform.arch)
         try:
-            if deps:
-                args = ["tar", "-cf", "-"]
-                for d in deps:
-                    args += ["-C", str(self._lib(d)), d[0]]
-                tar = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                cp = subprocess.run([self.docker.bin, "cp", "-", f"{cname}:{SITE_LIB}"], stdin=tar.stdout,
-                                    capture_output=True, text=True)
-                tar.wait()
-                if cp.returncode or tar.returncode:
-                    err = (tar.stderr.read().decode() if tar.stderr else "") + cp.stderr
-                    return False, "REBEL: could not copy the compiled dependencies\n" + err[-2000:], [], recipe
+            if err := self.copy_libs(cname, deps):
+                return False, err, [], recipe
             if apt:
                 r = self.docker.exec(cname, apt_install(apt, self.platform.apt_snapshot))
                 if r.exit_code != 0:
@@ -243,7 +263,8 @@ class Scanner:
             script = (
                 f"f=/tmp/{name}_{version}.tar.gz; for u in {urls}; do [ -f $f ] && break; "
                 "curl -fsSL $u -o $f.part && gzip -t $f.part && mv $f.part $f || rm -f $f.part; done\n"
-                f"timeout --kill-after=60 {self.timeout} R CMD INSTALL $f </dev/null 2>&1\n"
+                f"{INSTALL_ENV}"
+                f"timeout --kill-after=60 {self.timeout} $XVFB R CMD INSTALL $f </dev/null 2>&1\n"
                 f"[ $? -eq 124 ] && echo 'REBEL: timeout after {self.timeout}s'\n"
                 f"Rscript -e \"{check}\" 2>&1\n"
             )
@@ -339,6 +360,16 @@ class Scanner:
 
     def _pass(self, roots: list[str], report: ScanReport) -> None:
         self.plan(roots, report)
+        self.schedule(report)
+        for root, node in self.root_node.items():
+            st = report.nodes.get(node, "blocked")
+            if st == "ok":
+                bad = next((d for d in self.closure(node) if report.nodes.get(d) != "ok"), None)
+                st = "ok" if bad is None else "blocked"
+            report.roots[root] = st
+
+    def schedule(self, report: ScanReport) -> None:
+        """Build every node not yet built (dependencies first, ``jobs`` at a time)."""
         last = self.db.last_isolate_status(self.platform.name)
         state: dict[Node, str] = {}
         for n in self.deps:
@@ -380,9 +411,3 @@ class Scanner:
                     print(f"[{done_count}] {n[0]} {n[1]}: {'ok' if a.ok else 'FAILED ' + report.failed[n]}"
                           f"{' +' + ','.join(a.added) if a.added else ''} ({a.seconds:.0f}s)", flush=True)
         report.nodes = state
-        for root, node in self.root_node.items():
-            st = state.get(node, "blocked")
-            if st == "ok":
-                bad = next((d for d in self.closure(node) if state.get(d) != "ok"), None)
-                st = "ok" if bad is None else "blocked"
-            report.roots[root] = st

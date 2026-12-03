@@ -115,3 +115,11 @@ def test_more_missing_patterns():
     from rebel.contents import missing_items
     assert ("pc", "fftw3") in missing_items("Package 'fftw3', required by 'virtual:world', not found")
     assert ("bin", "cmake") in missing_items("foo\ncmake not found\nbar")
+
+
+def test_special_and_lib_patterns():
+    from rebel.contents import missing_items
+    assert ("apt", "default-jdk") in missing_items("configure: error: Java interpreter '/usr/bin/java' does not work")
+    assert ("apt", "xvfb") in missing_items("error: [tcl] no display name and no $DISPLAY environment variable.")
+    assert ("lib", "gmp") in missing_items("checking for __gmpz_init in -lgmp... no")
+    assert ("deb", "protobuf-compiler") in missing_items("Please install the 'protobuf-compiler' package for your system.")

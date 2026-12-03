@@ -50,6 +50,19 @@ LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("h", re.compile(r"checking for ([\w./+-]+\.h)\.\.\. no")),
     # the package itself names the Debian package (anticonf scripts: "* deb: libudunits2-dev")
     ("deb", re.compile(r"\*\s*deb:\s*([a-z0-9][a-z0-9.+-]+)")),
+    ("deb", re.compile(r"[Ii]nstall the '([a-z0-9][a-z0-9.+-]+)' package")),
+    ("h", re.compile(r"Cannot find ([\w./+-]+\.h)\b")),
+    # a library the linker needs: libX.so ships in the -dev package
+    ("lib", re.compile(r"checking for \S+ in -l([\w.+-]+)\.\.\. no")),
+    ("lib", re.compile(r"cannot find -l([\w.+-]+)")),
+]
+
+# messages that name no file, but a well-known need
+SPECIAL: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(r"Java interpreter '[^']*' does not work|JAVA_HOME (?:is not set|cannot be determined)"),
+     "apt", "default-jdk"),
+    (re.compile(r"no DISPLAY variable|no display name and no \$DISPLAY|cannot open display|couldn't connect to display"),
+     "apt", "xvfb"),
 ]
 
 
@@ -59,7 +72,13 @@ def missing_items(log: str) -> list[tuple[str, str]]:
     for kind, pattern in LOG_PATTERNS:
         for m in pattern.finditer(log):
             seen.setdefault((kind, m.group(1)), None)
+    for pattern, kind, name in SPECIAL:
+        if pattern.search(log):
+            seen.setdefault((kind, name), None)
     return list(seen)
+
+
+_LIBSO = re.compile(r"usr/lib/(?:[\w.+-]+/)*lib([\w.+-]+?)\.(?:so|a)$")
 
 
 def _parse_contents(lines: Iterable[str]) -> Iterator[tuple[str, str, list[str]]]:
@@ -77,10 +96,14 @@ def _parse_contents(lines: Iterable[str]) -> Iterator[tuple[str, str, list[str]]
             yield "h", rel, pkgs
         elif path.startswith(("usr/bin/", "usr/sbin/")) and path.count("/") == 2:
             yield "bin", path.rsplit("/", 1)[1], pkgs
+        elif path.startswith("usr/lib/") and "/include/" in path and path.endswith((".h", ".hpp")):
+            yield "h", path.split("/include/", 1)[1], pkgs  # e.g. usr/lib/x86_64-linux-gnu/openmpi/include/mpi.h
+        elif _LIBSO.match(path):
+            yield "lib", _LIBSO.match(path).group(1), pkgs
 
 
 def build_index(contents_files: Iterable[Path]) -> dict[str, dict[str, list[str]]]:
-    index: dict[str, dict[str, set[str]]] = {"pc": {}, "h": {}, "bin": {}}
+    index: dict[str, dict[str, set[str]]] = {"pc": {}, "h": {}, "bin": {}, "lib": {}}
     for path in contents_files:
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as f:
             for kind, key, pkgs in _parse_contents(f):
@@ -114,7 +137,7 @@ def load_index(path: Path) -> dict[str, dict[str, list[str]]]:
 
 def _rank(pkgs: list[str], kind: str) -> list[str]:
     """Prefer -dev packages for build inputs; skip obviously wrong candidates."""
-    if kind in ("pc", "h"):
+    if kind in ("pc", "h", "lib"):
         dev = [p for p in pkgs if p.endswith("-dev")]
         pkgs = dev or pkgs
     # Many packages ship the same file (e.g. mingw cross headers); take the first few.
@@ -141,6 +164,8 @@ class FileIndex:
         return self._packages
 
     def lookup(self, kind: str, name: str) -> list[str]:
+        if kind == "apt":  # curated name from SPECIAL (may be a metapackage that ships no file)
+            return [name]
         if kind == "deb":  # suggested by the package: accept only names this distribution has
             return [name] if name in self.packages() else []
         table = self.index.get(kind, {})
