@@ -125,19 +125,24 @@ cannot have, so the request is impossible on that platform.
 
 ## Large-scale test: the 1,000 packages of REBEL 1.0
 
-The same random sample of 1,000 CRAN packages used to evaluate REBEL 1.0,
-on Ubuntu 24.04 with the distribution's R 4.3.3 (CRAN snapshot 2026-12-01).
-Every root and its whole tree (2,538 R packages, 16 waves) is installed from
-source in one long-lived container, 4 packages in parallel; a failed package
-skips everything that depends on it.
+The random sample of 1,000 CRAN packages from the REBEL 1.0 test harness
+(`cran_packages_sampled.txt`), on Ubuntu 24.04 with the distribution's R 4.3.3
+(CRAN snapshot 2026-12-01). Every root and its whole tree (2,538 R packages,
+16 waves) is installed from source in one long-lived container, 4 packages in
+parallel; a failed package skips everything that depends on it.
 
 | | packages that install (out of 1,000) |
 |---|---|
-| `install.packages()` on a bare image (REBEL 1.0 baseline) | 672 (67.2%) |
-| REBEL 1.0 | 756 (75.6%) |
-| REBEL 2.0 prototype, first pass, no triage | 811 of the 818 tried, run stopped by a hang |
+| bare `install.packages()`, same image, same CRAN, Bioconductor 3.18 | *being re-measured* |
 | REBEL 2.0 prototype, after the first full pass | 906 (90.6%) |
 | REBEL 2.0 prototype, after two triage rounds | **984 (98.4%)** |
+
+The REBEL 1.0 harness figures (67.2% bare, 75.6% REBEL 1.0) are not used:
+they came from another image, R version, date and installer, so they are not
+comparable. The bare baseline is re-run under exactly the conditions above:
+the same baseline image (Ubuntu 24.04 + apt R, nothing else), current CRAN +
+Bioconductor 3.18, one root at a time in one shared container, no system
+packages added, success = the package loads.
 
 Before any build, the resolver finds 998 of the 1,000 solvable with R 4.3.3:
 `rmsb` needs a newer R in every version. `datanugget` was impossible too,
@@ -234,7 +239,7 @@ and failures clustered heavily.
    run.*
 2. **Attribution of build requirements.** Solved in the prototype by the
    isolation pass (see above); it roughly doubles compile time.
-3. **Triage.** REBEL 1.0 saw 33% failures on random CRAN packages. Failures
+3. **Triage.** In the large-scale run 9% of the roots failed before any triage. Failures
    cluster: one missing library explains many packages, and missing
    headers / pkg-config modules / programs map deterministically to apt
    packages through the distribution file index. What remains (configure
