@@ -123,6 +123,74 @@ And when no step-back can work, the resolver says why: `gglycan` needs
 `ggtangle >= 0.1.0`, every such `ggtangle` needs a `yulab.utils` that R 4.1.2
 cannot have, so the request is impossible on that platform.
 
+## Large-scale test: the 1,000 packages of REBEL 1.0
+
+The same random sample of 1,000 CRAN packages used to evaluate REBEL 1.0,
+on Ubuntu 24.04 with the distribution's R 4.3.3 (CRAN snapshot 2026-12-01).
+Every root and its whole tree (2,538 R packages, 16 waves) is installed from
+source in one long-lived container, 4 packages in parallel; a failed package
+skips everything that depends on it.
+
+| | packages that install (out of 1,000) |
+|---|---|
+| `install.packages()` on a bare image (REBEL 1.0 baseline) | 672 (67.2%) |
+| REBEL 1.0 | 756 (75.6%) |
+| REBEL 2.0 prototype, first pass, no triage | 811 of the 818 tried, run stopped by a hang |
+| REBEL 2.0 prototype, after the first full pass | 906 (90.6%) |
+| REBEL 2.0 prototype, after two triage rounds | **984 (98.4%)** |
+
+Before any build, the resolver finds 998 of the 1,000 solvable with R 4.3.3:
+`rmsb` needs a newer R in every version. `datanugget` was impossible too,
+until the resolver learned to step back a blocker: now `datanugget` 1.4.0
+resolves, but it has not been built yet.
+
+**What the triage was** (two rounds, every decision recorded in the database):
+
+* 40 missing system libraries or tools, e.g. `libudunits2-dev` (units) and
+  `libharfbuzz-dev libfribidi-dev` (textshaping). Those two alone blocked 62
+  roots. One fix often unblocks dozens of packages.
+* Constraints CRAN does not declare, learned from the failure log:
+  * `Deriv` 4.3.0, `GenSA` 1.1.15 and `pbdMPI` 0.5-5 use C API of a newer R
+    (`R_getVarEx` comes from R 4.5). The resolver then picks older versions
+    on its own.
+  * `epitools`: the archive's oldest version, 0.09, compares as *newer* than
+    0.5-10.1, the same way R compares versions. It has no NAMESPACE, so it
+    cannot install on any R ≥ 2.14. Once this is learned, 0.5-10.1 is chosen.
+  * Six packages (DSSP, RLumModel, sdpdth, covTestR, LassoGEE, CoOL) force
+    C++11, which RcppArmadillo 15 no longer supports, so they need
+    `RcppArmadillo < 15`.
+* **A real group incompatibility.** Other roots of the sample *require*
+  RcppArmadillo ≥ 15.0.2-2. Those six (plus `sandbox`, which needs
+  RLumModel) cannot live in the same environment as the rest. Each works on
+  its own with RcppArmadillo 14.6.3. They were built in a separate container:
+  7/7.
+* **Hidden requirements exposed by the separate container.** rJava also needs
+  `libtirpc-dev`, and sf needs `libgdal-dev`. Both had worked in the big
+  container only because another package had already installed those
+  libraries. This is why every claim has to be confirmed by isolation or a
+  clean group build.
+
+**The 14 roots that still fail**, by cause:
+
+| cause | roots |
+|---|---|
+| system tool too old on Ubuntu 24.04: rjags 4-17 needs JAGS 5 (Ubuntu ships 4.3.2); salso and clarabel need a newer Rust | lcra, NCC, BayesianMediationA, SAME, batchmix, aramappings |
+| downloads during the build (MPCR clones BLAS with git, arcgisutils fetches Rust crates) | MPCR, arcpbf |
+| needs a display to load (Tcl/Tk, Java AWT): install-time load check fails, one hangs | iplots, cncaGUI, loon.ggplot |
+| not yet investigated (Stan model syntax, an undeclared newer dependency, compiler error) | oncomsm, ggaligner (treeio), EasyMx (OpenMx) |
+
+The first group points to a missing feature: learned constraints must cover
+*system* tools (rustc, JAGS), not only R and R packages. Then the resolver
+can step back `rjags` to 4-16 the same way it steps back for R. The second
+group cannot be built offline as packaged; it needs vendoring or exclusion.
+The third needs a virtual display (`xvfb-run`) in the test harness.
+
+**Time.** About 6 hours of wall clock for the 2,538 packages on 4 parallel
+jobs. That includes two machine restarts (resumed without losing work) and
+one package hanging for 70 minutes. After the hang, the harness got a
+per-package timeout. Triage took about an hour of looking at logs per round,
+and failures clustered heavily.
+
 ## What the database holds after the milestone
 
 * every package version visible from each platform (CRAN snapshot + Bioc
@@ -228,3 +296,5 @@ Planned answers, in order of importance:
   PyPI scanner.
 * arm64 runs (needs the second machine).
 * Database release format and cadence (Zenodo).
+* Constraints on system tools (Rust, JAGS, Java) in `learned_constraint`;
+  packages that download during build; GUI packages that need a display.

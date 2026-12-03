@@ -1,30 +1,30 @@
 {
-  "schema_version": 5,
+  "schema_version": 6,
   "rebel_version": "0.1.0.dev0",
-  "exported_at": "2026-12-02T23:13:59+00:00",
+  "exported_at": "2026-12-03T06:58:48+00:00",
   "counts": {
     "ubuntu-22.04_R-4.1.2_amd64": {
-      "packages": 29256,
-      "package_versions": 29551,
+      "packages": 29329,
+      "package_versions": 30302,
       "verified_packages": 141,
       "tests": 4,
       "failures": 5
     },
     "ubuntu-24.04_R-4.3.3_amd64": {
-      "packages": 29453,
-      "package_versions": 29748,
+      "packages": 29526,
+      "package_versions": 30499,
       "verified_packages": 111,
       "tests": 4,
-      "failures": 5
+      "failures": 106
     }
   },
   "sha256": {
-    "platforms.json": "25be39af5f72879833ada82e30c18c33db43a2bdf8c50219750f6aaaa7e1ef76",
-    "ubuntu-22.04_R-4.1.2_amd64/index.json": "5980f572b5f91024057c8eaa500ec802c15eeb3b77f4caa3f485f149f29cf285",
+    "platforms.json": "3be37c7416f7eb9148fca3c924af3616d16e029d47c0f98a1db230e5f84019da",
+    "ubuntu-22.04_R-4.1.2_amd64/index.json": "620039fb77d2ad3046a8d1176caad6f9c03a56f34f48c251154b8cfe3aed6a3f",
     "ubuntu-22.04_R-4.1.2_amd64/knowledge.json": "ee6cdb254d142193fce15e3e5545a7e36196cbac14974c6eb36776401d57101b",
-    "ubuntu-22.04_R-4.1.2_amd64/recipe.json": "5197710c3291c74f563b03345a37255a1e0ce93b54a47a8706a616760cb50bfa",
-    "ubuntu-24.04_R-4.3.3_amd64/index.json": "ab1273c1cbeab71c9c17ff06a9beb005ac87ec68c26272ac36bdc7ee61d19950",
-    "ubuntu-24.04_R-4.3.3_amd64/knowledge.json": "195d481584a40a1be036376757ff2d8e0aee6e26950611c2c49ab5e8c58b5612",
-    "ubuntu-24.04_R-4.3.3_amd64/recipe.json": "d929bf24a5f688d52f15631f777ca05dae041f90bc4d43e4a507758e32d619a5"
+    "ubuntu-22.04_R-4.1.2_amd64/recipe.json": "f8b6f009e7f620c4624f649e7ecc2d13db0ecb012417c640458ab5813d2963ce",
+    "ubuntu-24.04_R-4.3.3_amd64/index.json": "c4236b5a534c80da25c5d3e37fa14efda3967bc201f2f0fff6062c98ff57b7a6",
+    "ubuntu-24.04_R-4.3.3_amd64/knowledge.json": "7cc9b10cf6b80da53525f4f1fdf5220321036da7d4421bd9b0fd19542d9924d5",
+    "ubuntu-24.04_R-4.3.3_amd64/recipe.json": "b30f841c88cfd18899578841fe33e1739ca190e710af5dfb8544f19d61e655dd"
   }
 }
