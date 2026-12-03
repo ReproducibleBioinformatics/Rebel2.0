@@ -133,14 +133,22 @@ def cmd_try(db: Database, args) -> int:
 def cmd_fix(db: Database, args) -> int:
     from rebel.explore import Explorer, record_fix
 
+    if args.version:  # a package version tested by 'rebel scan': record only
+        from types import SimpleNamespace
+
+        db.get_platform(args.platform)
+        record_fix(db, args.platform, SimpleNamespace(name=args.for_package, version=args.version), args.apt,
+                   "scan", args.by)
+        print(f"{args.for_package} {args.version}: recorded {' '.join(args.apt)}; run 'rebel scan --retry-failed'")
+        return 0
     plan = _plan(db, args)
     if args.isolated:  # no live container: only the knowledge is recorded
         pv = next(p for p in plan.packages if p.name == args.for_package)
-        record_fix(db, plan.platform.name, pv, args.apt, "isolation")
+        record_fix(db, plan.platform.name, pv, args.apt, "isolation", args.by)
         print(f"{args.for_package}: recorded {' '.join(args.apt)}; run 'rebel isolate --only {args.for_package}'")
         return 0
     Explorer(db, _docker(), plan.platform, plan, container=getattr(args, "container", "") or "").fix(
-        args.for_package, args.apt)
+        args.for_package, args.apt, args.by)
     print(f"{args.for_package}: added {' '.join(args.apt)}; run 'rebel try' again")
     return 0
 
@@ -207,6 +215,28 @@ def cmd_impact(db: Database, args) -> int:
     return 0
 
 
+def cmd_scan(db: Database, args) -> int:
+    from rebel.contents import FileIndex
+    from rebel.scan import Scanner
+    from rebel.sources.archive import CranArchive
+
+    index = FileIndex.load(Path(args.file_index)) if args.file_index else None
+    scanner = Scanner(db, _docker(), db.get_platform(args.platform), Path(args.cache), args.jobs, index,
+                      args.retry_failed, timeout=args.timeout, archive=CranArchive())
+    report = scanner.run(args.packages)
+    counts: dict[str, int] = {}
+    for st in report.roots.values():
+        counts[st] = counts.get(st, 0) + 1
+    nodes: dict[str, int] = {}
+    for st in report.nodes.values():
+        nodes[st] = nodes.get(st, 0) + 1
+    print(f"requests: {counts}; package versions: {nodes}; rule fixes: {len(report.rule_fixes)}; "
+          f"{report.seconds / 3600:.1f} h")
+    if args.report:
+        Path(args.report).write_text(json.dumps(report.to_json(), indent=1))
+    return 0
+
+
 def cmd_learn(db: Database, args) -> int:
     import re
 
@@ -214,7 +244,8 @@ def cmd_learn(db: Database, args) -> int:
     if not m:
         raise SystemExit("--needs must look like 'Matrix < 1.6-2'")
     db.get_platform(args.platform)
-    db.add_learned_constraint(args.platform, args.package, args.version, *m.groups(), args.evidence, args.test)
+    db.add_learned_constraint(args.platform, args.package, args.version, *m.groups(), args.evidence, args.test,
+                              args.by)
     print(f"learned: {args.package} {args.version} needs {' '.join(m.groups())} on {args.platform}")
     return 0
 
@@ -302,6 +333,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--for", dest="for_package", required=True)
     f.add_argument("--apt", nargs="+", required=True)
     f.add_argument("--isolated", action="store_true", help="record a fix found by 'rebel isolate'")
+    f.add_argument("--version", help="record the fix for this exact version (a 'rebel scan' failure)")
+    f.add_argument("--by", choices=["person", "agent"], default="person", help="who decided the fix")
     f.set_defaults(func=cmd_fix)
 
     i = with_request(sub.add_parser("isolate", help="per-package attribution of build requirements"))
@@ -336,7 +369,20 @@ def build_parser() -> argparse.ArgumentParser:
     le.add_argument("--needs", required=True, help="e.g. 'Matrix < 1.6-2'")
     le.add_argument("--evidence", required=True, help="what showed it (error message, test)")
     le.add_argument("--test", type=int, help="id of the failed install test")
+    le.add_argument("--by", choices=["person", "agent"], default="person", help="who decided it")
     le.set_defaults(func=cmd_learn)
+
+    sc = sub.add_parser("scan", help="test every package of many requests on its own (fills the database)")
+    sc.add_argument("platform")
+    sc.add_argument("packages", nargs="*")
+    sc.add_argument("--packages-file", help="read more package names from a file (one per line)")
+    sc.add_argument("--jobs", type=int, default=4)
+    sc.add_argument("--cache", default=".rebel-cache/scan", help="compiled libraries of tested packages")
+    sc.add_argument("--file-index", help="distribution file index (rebel contents fetch): enables the rule fix")
+    sc.add_argument("--retry-failed", action="store_true", help="re-test package versions that failed before")
+    sc.add_argument("--timeout", type=int, default=3600, help="seconds per package install")
+    sc.add_argument("--report", help="write the scan report to this JSON file")
+    sc.set_defaults(func=cmd_scan)
 
     e = sub.add_parser("export", help="write the database as JSON (GitHub Pages, Zenodo)")
     e.add_argument("out")

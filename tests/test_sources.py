@@ -75,3 +75,22 @@ def test_contents_parsing_multiarch_headers():
     assert got[("h", "png.h")] == ["libpng-dev"]
     assert got[("pc", "libcurl")] == ["libcurl4-openssl-dev"]
     assert missing_items("fatal error: curl/curl.h: No such file or directory") == [("h", "curl/curl.h")]
+
+
+def test_missing_items_autoconf_and_deb_suggestion():
+    from rebel.contents import FileIndex, missing_items
+
+    log = (
+        "checking for udunits2.h... no\n"
+        "configure: error: gdal-config not found or not executable.\n"
+        "  Configuration failed because libudunits2.so was not found. Try installing:\n"
+        "    * deb: libudunits2-dev (Debian, Ubuntu, ...)\n"
+        "    * rpm: udunits2-devel (Fedora, EPEL, ...)\n"
+    )
+    items = missing_items(log)
+    assert ("h", "udunits2.h") in items
+    assert ("bin", "gdal-config") in items
+    assert ("deb", "libudunits2-dev") in items
+    index = FileIndex({"h": {"udunits2.h": ["libudunits2-dev"]}, "pc": {}, "bin": {}})
+    assert index.lookup("deb", "libudunits2-dev") == ["libudunits2-dev"]
+    assert index.lookup("deb", "udunits2-devel") == []  # not a package of this distribution

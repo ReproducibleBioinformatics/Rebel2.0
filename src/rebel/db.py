@@ -28,7 +28,7 @@ from pathlib import Path
 
 from rebel.models import Ecosystem, PackageVersion, Platform, Requirement, Status
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS apt_requirement (
     kind         TEXT NOT NULL CHECK (kind IN ('build', 'runtime')),
     evidence     TEXT NOT NULL DEFAULT '',
     test_id      INTEGER REFERENCES install_test(id),  -- verify test that confirmed it
+    decided_by   TEXT NOT NULL DEFAULT '',  -- who proposed it: test (observed), rule, agent, person
     PRIMARY KEY (platform, package, version, apt, kind)
 );
 
@@ -126,7 +127,21 @@ CREATE TABLE IF NOT EXISTS learned_constraint (
     dep_version TEXT NOT NULL,
     evidence    TEXT NOT NULL,
     test_id     INTEGER REFERENCES install_test(id),
+    decided_by  TEXT NOT NULL DEFAULT '',  -- rule, agent, person
     PRIMARY KEY (platform, package, version, dep, op, dep_version)
+);
+
+-- Packages that install alone but break together, with no version constraint
+-- that explains it (otherwise it is a learned_constraint). JSON list of
+-- [name, version] pairs; the resolver refuses plans containing all of them.
+CREATE TABLE IF NOT EXISTS group_conflict (
+    id          INTEGER PRIMARY KEY,
+    platform    TEXT NOT NULL REFERENCES platform(name),
+    members     TEXT NOT NULL,
+    evidence    TEXT NOT NULL,
+    test_id     INTEGER REFERENCES install_test(id),
+    decided_by  TEXT NOT NULL DEFAULT '',
+    UNIQUE (platform, members)
 );
 
 CREATE TABLE IF NOT EXISTS failure (
@@ -193,6 +208,11 @@ class Database:
             cols = [r[1] for r in self.conn.execute("PRAGMA table_info(platform)")]
             if cols and "apt_snapshot" not in cols:
                 self.conn.execute("ALTER TABLE platform ADD COLUMN apt_snapshot TEXT NOT NULL DEFAULT ''")
+        if version < 7:
+            for table in ("apt_requirement", "learned_constraint"):
+                cols = [r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")]
+                if cols and "decided_by" not in cols:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN decided_by TEXT NOT NULL DEFAULT ''")
         self.conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 
     def add_file_requirement(
@@ -219,13 +239,36 @@ class Database:
 
     def add_learned_constraint(
         self, platform: str, package: str, version: str, dep: str, op: str, dep_version: str,
-        evidence: str, test_id: int | None = None,
+        evidence: str, test_id: int | None = None, decided_by: str = "",
     ) -> None:
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO learned_constraint VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (platform, package, version, dep, op, dep_version, evidence, test_id),
+                "INSERT OR REPLACE INTO learned_constraint "
+                "(platform, package, version, dep, op, dep_version, evidence, test_id, decided_by) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (platform, package, version, dep, op, dep_version, evidence, test_id, decided_by),
             )
+
+    def add_group_conflict(self, platform: str, members: dict[str, str], evidence: str,
+                           test_id: int | None = None, decided_by: str = "") -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO group_conflict (platform, members, evidence, test_id, decided_by) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (platform, json.dumps(sorted(members.items())), evidence, test_id, decided_by),
+            )
+
+    def group_conflicts(self, platform: str) -> list[dict[str, str]]:
+        rows = self.conn.execute("SELECT members FROM group_conflict WHERE platform = ? ORDER BY id", (platform,))
+        return [dict(json.loads(r[0])) for r in rows]
+
+    def last_isolate_status(self, platform: str) -> dict[tuple[str, str], str]:
+        """{(name, version): status of its latest single-package test}."""
+        rows = self.conn.execute(
+            """SELECT r.name, r.version, t.status FROM test_r_package r
+               JOIN install_test t ON t.id = r.test_id
+               WHERE t.platform = ? AND t.kind = 'isolate' ORDER BY t.id""", (platform,))
+        return {(r["name"], r["version"]): r["status"] for r in rows}
 
     def learned_constraints(self, platform: str) -> dict[tuple[str, str], list[Requirement]]:
         """{(package, version): [Requirement, ...]} for a platform."""
@@ -349,17 +392,19 @@ class Database:
 
     def add_apt_requirement(
         self, platform: str, package: str, version: str, apt: str, kind: str,
-        evidence: str = "", test_id: int | None = None,
+        evidence: str = "", test_id: int | None = None, decided_by: str = "",
     ) -> None:
         with self.conn:
             self.conn.execute(
-                """INSERT INTO apt_requirement (platform, package, version, apt, kind, evidence, test_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO apt_requirement (platform, package, version, apt, kind, evidence, test_id, decided_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT (platform, package, version, apt, kind) DO UPDATE SET
                      test_id = COALESCE(excluded.test_id, apt_requirement.test_id),
                      evidence = CASE WHEN apt_requirement.evidence = '' THEN excluded.evidence
-                                     ELSE apt_requirement.evidence END""",
-                (platform, package, version, apt, kind, evidence, test_id),
+                                     ELSE apt_requirement.evidence END,
+                     decided_by = CASE WHEN apt_requirement.decided_by = '' THEN excluded.decided_by
+                                       ELSE apt_requirement.decided_by END""",
+                (platform, package, version, apt, kind, evidence, test_id, decided_by),
             )
 
     def apt_requirements(self, platform: str, package: str, version: str) -> list[dict]:

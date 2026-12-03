@@ -41,6 +41,11 @@ LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("bin", re.compile(r"(?:^|\s)([\w.+-]+): (?:command )?not found")),
     ("bin", re.compile(r"Program '?([\w.+-]+)'? not found")),
     ("bin", re.compile(r"Cannot find ([\w.+-]+-config)\b")),
+    ("bin", re.compile(r"\b([\w.+-]+-config) not found")),
+    # autoconf: the configure step failed after this check (only used when the build failed)
+    ("h", re.compile(r"checking for ([\w./+-]+\.h)\.\.\. no")),
+    # the package itself names the Debian package (anticonf scripts: "* deb: libudunits2-dev")
+    ("deb", re.compile(r"\*\s*deb:\s*([a-z0-9][a-z0-9.+-]+)")),
 ]
 
 
@@ -126,7 +131,14 @@ class FileIndex:
     def load(cls, path: Path) -> "FileIndex":
         return cls(load_index(path))
 
+    def packages(self) -> set[str]:
+        if not hasattr(self, "_packages"):
+            self._packages = {p for table in self.index.values() for pkgs in table.values() for p in pkgs}
+        return self._packages
+
     def lookup(self, kind: str, name: str) -> list[str]:
+        if kind == "deb":  # suggested by the package: accept only names this distribution has
+            return [name] if name in self.packages() else []
         table = self.index.get(kind, {})
         if name in table:
             return _rank(table[name], kind)
