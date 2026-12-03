@@ -217,16 +217,20 @@ def cmd_impact(db: Database, args) -> int:
     return 0
 
 
+def _agent(args):
+    from rebel.agent import CommandAgent, NoAgent
+
+    return CommandAgent(args.agent) if args.agent else NoAgent()
+
+
 def cmd_group(db: Database, args) -> int:
-    from rebel.contents import FileIndex
     from rebel.group import GroupTester
     from rebel.scan import Scanner
     from rebel.sources.archive import CranArchive
 
-    index = FileIndex.load(Path(args.file_index)) if args.file_index else None
     roots = list(args.packages)
-    scanner = Scanner(db, _docker(), db.get_platform(args.platform), Path(args.cache), args.jobs, index,
-                      timeout=args.timeout, archive=CranArchive())
+    scanner = Scanner(db, _docker(), db.get_platform(args.platform), Path(args.cache), args.jobs,
+                      _agent(args), timeout=args.timeout, archive=CranArchive())
     report = GroupTester(scanner).run(roots)
     counts: dict[str, int] = {}
     for st in report.loads.values():
@@ -239,13 +243,11 @@ def cmd_group(db: Database, args) -> int:
 
 
 def cmd_scan(db: Database, args) -> int:
-    from rebel.contents import FileIndex
     from rebel.scan import Scanner
     from rebel.sources.archive import CranArchive
 
-    index = FileIndex.load(Path(args.file_index)) if args.file_index else None
-    scanner = Scanner(db, _docker(), db.get_platform(args.platform), Path(args.cache), args.jobs, index,
-                      args.retry_failed, timeout=args.timeout, archive=CranArchive())
+    scanner = Scanner(db, _docker(), db.get_platform(args.platform), Path(args.cache), args.jobs,
+                      _agent(args), args.retry_failed, args.rounds, args.timeout, CranArchive())
     report = scanner.run(args.packages)
     counts: dict[str, int] = {}
     for st in report.roots.values():
@@ -253,7 +255,7 @@ def cmd_scan(db: Database, args) -> int:
     nodes: dict[str, int] = {}
     for st in report.nodes.values():
         nodes[st] = nodes.get(st, 0) + 1
-    print(f"requests: {counts}; package versions: {nodes}; rule fixes: {len(report.rule_fixes)}; "
+    print(f"requests: {counts}; package versions: {nodes}; agent fixes: {len(report.agent_fixes)}; "
           f"{report.seconds / 3600:.1f} h")
     if args.report:
         Path(args.report).write_text(json.dumps(report.to_json(), indent=1))
@@ -290,11 +292,11 @@ def cmd_contents_fetch(db: Database, args) -> int:
     return 0
 
 
-def cmd_contents_explain(db: Database, args) -> int:
+def cmd_contents_which(db: Database, args) -> int:
     from rebel.contents import FileIndex
 
-    text = Path(args.log).read_text() if args.log else sys.stdin.read()
-    _print(FileIndex.load(Path(args.index)).explain(text))
+    index = FileIndex.load(Path(args.index))
+    _print({f: index.which(f) for f in args.files})
     return 0
 
 
@@ -401,7 +403,8 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--packages-file", help="read more package names from a file (one per line)")
     sc.add_argument("--jobs", type=int, default=4)
     sc.add_argument("--cache", default=".rebel-cache/scan", help="compiled libraries of tested packages")
-    sc.add_argument("--file-index", help="distribution file index (rebel contents fetch): enables the rule fix")
+    sc.add_argument("--agent", help="discovery agent command (JSON on stdin/stdout, see rebel/agent.py)")
+    sc.add_argument("--rounds", type=int, default=6, help="agent suggestions per package before giving up")
     sc.add_argument("--retry-failed", action="store_true", help="re-test package versions that failed before")
     sc.add_argument("--timeout", type=int, default=3600, help="seconds per package install")
     sc.add_argument("--report", help="write the scan report to this JSON file")
@@ -413,7 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
     gr.add_argument("--packages-file", help="read more package names from a file (one per line)")
     gr.add_argument("--jobs", type=int, default=4)
     gr.add_argument("--cache", default=".rebel-cache/scan", help="compiled libraries (shared with scan)")
-    gr.add_argument("--file-index", help="distribution file index: enables the rule fix while building")
+    gr.add_argument("--agent", help="discovery agent command used while building missing versions")
     gr.add_argument("--timeout", type=int, default=3600, help="seconds per package install")
     gr.add_argument("--report", help="write the group report to this JSON file")
     gr.set_defaults(func=cmd_group)
@@ -422,7 +425,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("out")
     e.set_defaults(func=cmd_export)
 
-    ct = sub.add_parser("contents", help="distribution file index (triage helper)")
+    ct = sub.add_parser("contents", help="Ubuntu file index (a tool for the discovery agent)")
     ct = ct.add_subparsers(dest="sub", required=True)
     cf = ct.add_parser("fetch", help="download Ubuntu Contents files and build the index")
     cf.add_argument("--suite", default="noble")
@@ -430,10 +433,10 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--cache", default=".rebel-cache")
     cf.add_argument("--out", default="contents-noble-amd64.json.gz")
     cf.set_defaults(func=cmd_contents_fetch)
-    ce = ct.add_parser("explain", help="which apt packages ship the files a log says are missing")
+    ce = ct.add_parser("which", help="which Ubuntu packages ship these files (a tool for the agent)")
     ce.add_argument("index")
-    ce.add_argument("--log")
-    ce.set_defaults(func=cmd_contents_explain)
+    ce.add_argument("files", nargs="+")
+    ce.set_defaults(func=cmd_contents_which)
     return p
 
 

@@ -1,15 +1,14 @@
-"""Triage helper: which apt package ships a given file.
+"""A tool for the discovery agent: which Ubuntu package ships a given file.
 
-Ubuntu and Debian publish ``Contents-<arch>.gz``: every file of every package.
-When a build log says that a pkg-config module, a header or a program is
-missing, this index tells which apt package ships it, with no guessing:
+Ubuntu publishes ``Contents-<arch>.gz``: every file of every package. Given a
+file the agent decided is missing (it reads the log, REBEL does not), this
+index answers which package ships it::
 
-    Dependency 'girepository-2.0' is required but not found
-      -> usr/lib/x86_64-linux-gnu/pkgconfig/girepository-2.0.pc
+    rebel contents which contents-noble-amd64.json.gz girepository-2.0.pc
       -> libgirepository-2.0-dev
 
 Only the interesting part of the index is kept (pkg-config files, headers,
-programs in /usr/bin), stored as gzipped JSON next to the database.
+programs in /usr/bin, libraries), stored as gzipped JSON.
 """
 
 from __future__ import annotations
@@ -30,53 +29,6 @@ MIRRORS = {
 UBUNTU_SUITES = {"24.04": "noble", "22.04": "jammy", "26.04": "resolute"}
 
 _MULTIARCH = re.compile(r"^usr/include/(?:x86_64|aarch64|arm|i386|powerpc64le|s390x)[\w-]*-linux-gnu\w*/")
-
-# (kind, regex) - group 1 is the missing item.
-LOG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("pc", re.compile(r"Package '?([\w.+-]+?)'?,? (?:required by .*?, )?was not found in the pkg-config search path")),
-    ("pc", re.compile(r"No package '([\w.+-]+)' found")),
-    ("pc", re.compile(r"Package '([\w.+-]+)', required by '[^']*', not found")),
-    ("pc", re.compile(r"Dependency '?([\w.+-]+)'? is required but not found")),
-    ("pc", re.compile(r"(?:Run-time|Build-time)? ?dependency ([\w.+-]+) found: NO")),
-    ("h", re.compile(r"fatal error: ([\w./+-]+\.h(?:pp)?): No such file or directory")),
-    ("bin", re.compile(r"(?:^|\s)([\w.+-]+): (?:command )?not found")),
-    ("bin", re.compile(r"Program '?([\w.+-]+)'? not found")),
-    ("bin", re.compile(r"Cannot find ([\w.+-]+-config)\b")),
-    ("bin", re.compile(r"\b([\w.+-]+-config) not found")),
-    ("bin", re.compile(r"\b([a-z][\w+-]*) was not found\b")),
-    ("bin", re.compile(r"(?m)^([a-z][\w+-]*) not found\s*$")),  # "cmake not found"  # "cmake was not found"
-    ("bin", re.compile(r"checking for ([a-z][\w+-]*)\.\.\. no\b")),  # "checking for cmake... no"
-    # autoconf: the configure step failed after this check (only used when the build failed)
-    ("h", re.compile(r"checking for ([\w./+-]+\.h)\.\.\. no")),
-    # the package itself names the Debian package (anticonf scripts: "* deb: libudunits2-dev")
-    ("deb", re.compile(r"\*\s*deb:\s*([a-z0-9][a-z0-9.+-]+)")),
-    ("deb", re.compile(r"[Ii]nstall the '([a-z0-9][a-z0-9.+-]+)' package")),
-    ("h", re.compile(r"Cannot find ([\w./+-]+\.h)\b")),
-    # a library the linker needs: libX.so ships in the -dev package
-    ("lib", re.compile(r"checking for \S+ in -l([\w.+-]+)\.\.\. no")),
-    ("lib", re.compile(r"cannot find -l([\w.+-]+)")),
-]
-
-# messages that name no file, but a well-known need
-SPECIAL: list[tuple[re.Pattern[str], str, str]] = [
-    (re.compile(r"Java interpreter '[^']*' does not work|JAVA_HOME (?:is not set|cannot be determined)"),
-     "apt", "default-jdk"),
-    (re.compile(r"no DISPLAY variable|no display name and no \$DISPLAY|cannot open display|couldn't connect to display"),
-     "apt", "xvfb"),
-]
-
-
-def missing_items(log: str) -> list[tuple[str, str]]:
-    """Extract ``(kind, name)`` pairs for every missing file the log mentions."""
-    seen: dict[tuple[str, str], None] = {}
-    for kind, pattern in LOG_PATTERNS:
-        for m in pattern.finditer(log):
-            seen.setdefault((kind, m.group(1)), None)
-    for pattern, kind, name in SPECIAL:
-        if pattern.search(log):
-            seen.setdefault((kind, name), None)
-    return list(seen)
-
 
 _LIBSO = re.compile(r"usr/lib/(?:[\w.+-]+/)*lib([\w.+-]+?)\.(?:so|a)$")
 
@@ -164,10 +116,6 @@ class FileIndex:
         return self._packages
 
     def lookup(self, kind: str, name: str) -> list[str]:
-        if kind == "apt":  # curated name from SPECIAL (may be a metapackage that ships no file)
-            return [name]
-        if kind == "deb":  # suggested by the package: accept only names this distribution has
-            return [name] if name in self.packages() else []
         table = self.index.get(kind, {})
         if name in table:
             return _rank(table[name], kind)
@@ -177,9 +125,15 @@ class FileIndex:
                 return _rank(table[hits[0]], kind)  # the shallowest path: tcl8.6/tk.h, not .../generic/tk.h
         return []
 
-    def explain(self, log: str) -> list[dict]:
-        """Every missing file mentioned in ``log`` and the packages that ship it."""
-        return [
-            {"missing": f"{kind}:{name}", "apt": self.lookup(kind, name)}
-            for kind, name in missing_items(log)
-        ]
+    def which(self, path: str) -> list[str]:
+        """Ubuntu packages that ship a file, given as a path or a name: ``curl/curl.h``,
+        ``libcurl.pc``, ``/usr/bin/cmake``, ``libgmp.so`` (a tool for the discovery agent)."""
+        name = path.rsplit("/usr/include/", 1)[-1].lstrip("/")
+        base = name.rsplit("/", 1)[-1]
+        if base.endswith(".pc"):
+            return self.lookup("pc", base[:-3])
+        if base.endswith((".h", ".hpp")):
+            return self.lookup("h", name)
+        if m := re.match(r"lib(.+?)\.(?:so|a)(?:\.[\d.]+)?$", base):
+            return self.lookup("lib", m.group(1))
+        return self.lookup("bin", base)

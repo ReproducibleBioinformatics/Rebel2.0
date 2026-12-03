@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS apt_requirement (
     kind         TEXT NOT NULL CHECK (kind IN ('build', 'runtime')),
     evidence     TEXT NOT NULL DEFAULT '',
     test_id      INTEGER REFERENCES install_test(id),  -- verify test that confirmed it
-    decided_by   TEXT NOT NULL DEFAULT '',  -- who proposed it: test (observed), rule, agent, person
+    decided_by   TEXT NOT NULL DEFAULT '',  -- who proposed it: test (observed), resolver, agent, person
     PRIMARY KEY (platform, package, version, apt, kind)
 );
 
@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS learned_constraint (
     dep_version TEXT NOT NULL,
     evidence    TEXT NOT NULL,
     test_id     INTEGER REFERENCES install_test(id),
-    decided_by  TEXT NOT NULL DEFAULT '',  -- rule, agent, person
+    decided_by  TEXT NOT NULL DEFAULT '',  -- agent, person, resolver
     PRIMARY KEY (platform, package, version, dep, op, dep_version)
 );
 

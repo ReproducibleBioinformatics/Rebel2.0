@@ -63,7 +63,7 @@ def test_recommended_builds_are_all_kept(cran_packages):
 
 
 def test_contents_parsing_multiarch_headers():
-    from rebel.contents import _parse_contents, missing_items
+    from rebel.contents import FileIndex, _parse_contents
 
     lines = [
         "usr/include/x86_64-linux-gnu/curl/curl.h       web/libcurl4-openssl-dev,web/libcurl4-gnutls-dev\n",
@@ -74,52 +74,30 @@ def test_contents_parsing_multiarch_headers():
     assert got[("h", "curl/curl.h")] == ["libcurl4-openssl-dev", "libcurl4-gnutls-dev"]
     assert got[("h", "png.h")] == ["libpng-dev"]
     assert got[("pc", "libcurl")] == ["libcurl4-openssl-dev"]
-    assert missing_items("fatal error: curl/curl.h: No such file or directory") == [("h", "curl/curl.h")]
+    index = FileIndex({"pc": {"libcurl": ["libcurl4-openssl-dev"]}, "h": {"curl/curl.h": ["libcurl4-openssl-dev"]},
+                       "bin": {"cmake": ["cmake"]}, "lib": {"gmp": ["libgmp-dev"]}})
+    assert index.which("curl/curl.h") == ["libcurl4-openssl-dev"]
+    assert index.which("libcurl.pc") == ["libcurl4-openssl-dev"]
+    assert index.which("/usr/bin/cmake") == ["cmake"]
+    assert index.which("libgmp.so") == ["libgmp-dev"]
 
 
-def test_missing_items_autoconf_and_deb_suggestion():
-    from rebel.contents import FileIndex, missing_items
+def test_agent_protocol(tmp_path):
+    """The agent is any command: JSON context on stdin, one suggestion on stdout."""
+    from rebel.agent import CommandAgent, Suggestion
 
-    log = (
-        "checking for udunits2.h... no\n"
-        "configure: error: gdal-config not found or not executable.\n"
-        "  Configuration failed because libudunits2.so was not found. Try installing:\n"
-        "    * deb: libudunits2-dev (Debian, Ubuntu, ...)\n"
-        "    * rpm: udunits2-devel (Fedora, EPEL, ...)\n"
-    )
-    items = missing_items(log)
-    assert ("h", "udunits2.h") in items
-    assert ("bin", "gdal-config") in items
-    assert ("deb", "libudunits2-dev") in items
-    index = FileIndex({"h": {"udunits2.h": ["libudunits2-dev"]}, "pc": {}, "bin": {}})
-    assert index.lookup("deb", "libudunits2-dev") == ["libudunits2-dev"]
-    assert index.lookup("deb", "udunits2-devel") == []  # not a package of this distribution
-
-
-def test_r_limit_from_build_log():
-    from rebel.scan import r_limit
-    log = "Engine.cpp:855:21: error: 'Rf_allocLang' was not declared in this scope; did you mean"
-    assert r_limit(log, "4.3.3") == (">=", "4.4.0", "uses Rf_allocLang, missing from R 4.3.3")
-    assert r_limit("ERROR: a 'NAMESPACE' file is required", "4.3.3")[:2] == ("<", "3.0.0")
-    assert r_limit("ERROR: compilation failed", "4.3.3") is None
-
-
-def test_missing_program_cmake():
-    from rebel.contents import missing_items
-    assert ("bin", "cmake") in missing_items("error: RcppParallel requires cmake (>= 3.5); cmake was not found")
-    assert ("bin", "cmake") in missing_items("checking for cmake... no\n")
-    assert ("bin", "zlib") not in missing_items("checking for zlib.h... no")
-
-
-def test_more_missing_patterns():
-    from rebel.contents import missing_items
-    assert ("pc", "fftw3") in missing_items("Package 'fftw3', required by 'virtual:world', not found")
-    assert ("bin", "cmake") in missing_items("foo\ncmake not found\nbar")
-
-
-def test_special_and_lib_patterns():
-    from rebel.contents import missing_items
-    assert ("apt", "default-jdk") in missing_items("configure: error: Java interpreter '/usr/bin/java' does not work")
-    assert ("apt", "xvfb") in missing_items("error: [tcl] no display name and no $DISPLAY environment variable.")
-    assert ("lib", "gmp") in missing_items("checking for __gmpz_init in -lgmp... no")
-    assert ("deb", "protobuf-compiler") in missing_items("Please install the 'protobuf-compiler' package for your system.")
+    script = tmp_path / "agent.py"
+    script.write_text(
+        "import json, sys\n"
+        "ctx = json.load(sys.stdin)\n"
+        "if 'udunits2.h' in ctx['log']:\n"
+        "    print(json.dumps({'action': 'apt', 'packages': ['libudunits2-dev'], 'reason': 'header'}))\n"
+        "else:\n"
+        "    print(json.dumps({'action': 'give_up', 'reason': 'unknown'}))\n")
+    agent = CommandAgent(f"python3 {script}")
+    s = agent.suggest({"log": "fatal error: udunits2.h: No such file or directory"})
+    assert (s.action, s.packages) == ("apt", ["libudunits2-dev"])
+    assert agent.suggest({"log": "something else"}).action == "give_up"
+    assert Suggestion.parse({"action": "apt", "packages": ["bad name; rm -rf /"]}).action == "give_up"
+    c = Suggestion.parse({"action": "constraint", "dep": "R", "op": ">=", "version": "4.4.0", "reason": "x"})
+    assert (c.dep, c.op, c.version) == ("R", ">=", "4.4.0")

@@ -154,24 +154,9 @@ class Explorer:
         self.docker.remove(self.container)
 
 
-FILE_KINDS = {"h": "header", "pc": "pkgconfig", "bin": "program"}
-
-
 def record_fix(db: Database, platform: str, pv, apt: list[str], where: str, by: str = "person") -> None:
-    """Store a triage decision: build requirements, plus the missing files the
-    failure log names (the release-independent form of the same need)."""
-    from rebel.contents import missing_items
-
+    """Store a triage decision (by a person or an agent) as build requirements."""
     for a in apt:
         db.add_apt_requirement(platform, pv.name, pv.version, a, "build",
                                evidence=f"added during {where} after an install failure", decided_by=by)
-    row = db.conn.execute(
-        "SELECT log_tail FROM failure WHERE platform = ? AND package = ? AND version = ? ORDER BY id DESC LIMIT 1",
-        (platform, pv.name, pv.version),
-    ).fetchone()
-    for kind, name in missing_items(row[0] if row else ""):
-        if kind not in FILE_KINDS:  # e.g. a Debian package name suggested by the log
-            continue
-        db.add_file_requirement(platform, pv.name, pv.version, FILE_KINDS[kind], name,
-                                apt[0] if len(apt) == 1 else "")
     db.mark_failure_fixed(platform, pv.name, pv.version, apt)

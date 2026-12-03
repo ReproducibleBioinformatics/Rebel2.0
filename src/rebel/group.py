@@ -102,7 +102,7 @@ class GroupTester:
         for c in plan.conflicts:  # the package with no common version, and who asked for it
             if c.package in own:
                 members[c.package] = own[c.package]
-        self.db.add_group_conflict(self.platform.name, members, f"group {index}: {reason}", decided_by="rule")
+        self.db.add_group_conflict(self.platform.name, members, f"group {index}: {reason}", decided_by="resolver")
 
     # -- 2. build what the scan did not -------------------------------------------------
 

@@ -11,12 +11,12 @@ bare platform image, with:
 * the system packages the database knows for it and for its dependency tree.
 
 So a success means: "with what the database knows, this package builds on the
-bare platform". A failure is recorded with its log. If the log names a missing
-file (header, pkg-config module, program) and the distribution file index
-names the apt package that ships it, that package is added and the node is
-re-tested: this automatic step is recorded as ``decided_by = 'rule'``. Fixes
-proposed by an agent or a person are recorded with their author too, so the
-share of what works without any intervention can always be measured.
+bare platform". A failure is recorded with its log. REBEL does not read logs:
+with a discovery agent (``rebel.agent``) the log goes to the agent, its
+suggestion is applied and the package is installed again, in a loop, until it
+passes or the agent gives up. A suggestion becomes knowledge only if the
+install passed with it (``decided_by = 'agent'``). Without an agent the scan
+measures what works with no help at all.
 
 Every node result is a ``kind = 'isolate'`` install test; the compiled
 library is cached on the host for the dependants (cache only, never shipped).
@@ -25,7 +25,6 @@ library is cached on the host for the dependants (cache only, never shipped).
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import time
@@ -36,10 +35,10 @@ from pathlib import Path
 
 from rebel import failures
 from rebel.baseline import MANIFEST, apt_install, parse_manifest
-from rebel.contents import FileIndex
+from rebel.agent import NoAgent, Suggestion
 from rebel.db import Database
 from rebel.docker import Docker
-from rebel.explore import FILE_KINDS, baseline_image
+from rebel.explore import baseline_image
 from rebel.models import PackageSpec, PackageVersion, Platform, Status
 from rebel.resolver import Resolver
 from rebel.sources.cran import BASE_PACKAGES
@@ -50,28 +49,6 @@ INSTALL_ENV = ("command -v javac >/dev/null && R CMD javareconf >/dev/null 2>&1\
                "XVFB=''; command -v xvfb-run >/dev/null && XVFB='xvfb-run -a'\n")
 Node = tuple[str, str]  # (name, version)
 
-# A build log that shows the version does not fit this R, whatever its DESCRIPTION says.
-_R_API_TOO_NEW = re.compile(r"'((?:Rf_|R_)\w+)' was not declared in this scope|undefined symbol: ((?:Rf_|R_)\w+)")
-_TOO_OLD = re.compile(r"a 'NAMESPACE' file is required")
-# the compiler error is inside the headers of a LinkingTo dependency: this version needs an older one
-_DEP_HEADER_ERROR = re.compile(r"site-library/([A-Za-z][\w.]*)/include/[^\s:]+:\d+:\d+: error:")
-
-
-def r_limit(log: str, r_version: str) -> tuple[str, str, str] | None:
-    """``(op, R version, evidence)`` if the log shows the package version needs another R.
-
-    * it calls an R C API entry point this R does not have -> it needs a newer R;
-    * it has no NAMESPACE (written before R 3.0.0) -> it needs an older R.
-    The resolver then skips this version (learned constraint) and takes another one.
-    """
-    if m := _R_API_TOO_NEW.search(log):
-        major, minor = (int(x) for x in r_version.split(".")[:2])
-        return ">=", f"{major}.{minor + 1}.0", f"uses {m.group(1) or m.group(2)}, missing from R {r_version}"
-    if _TOO_OLD.search(log):
-        return "<", "3.0.0", "no NAMESPACE file: written for R < 3.0.0"
-    return None
-
-
 @dataclass
 class ScanReport:
     roots: dict[str, str] = field(default_factory=dict)  # root -> ok / failed / blocked / impossible
@@ -79,8 +56,8 @@ class ScanReport:
     failed: dict[Node, str] = field(default_factory=dict)  # node -> failure class
     blocked: dict[Node, Node] = field(default_factory=dict)  # node -> failed dependency
     impossible: dict[str, str] = field(default_factory=dict)  # root -> resolver reason
-    rule_fixes: dict[Node, list[str]] = field(default_factory=dict)
-    learned: dict[Node, str] = field(default_factory=dict)  # node -> R constraint learned by rule
+    agent_fixes: dict[Node, list[str]] = field(default_factory=dict)  # node -> apt added by the agent
+    learned: dict[Node, str] = field(default_factory=dict)  # node -> constraint suggested by the agent
     passes: int = 0
     inconsistent: int = 0  # nodes seen with different dependency versions in different plans
     seconds: float = 0
@@ -92,7 +69,7 @@ class ScanReport:
             "nodes": {key(n): s for n, s in self.nodes.items()},
             "failed": {key(n): c for n, c in self.failed.items()},
             "blocked": {key(n): key(d) for n, d in self.blocked.items()},
-            "rule_fixes": {key(n): a for n, a in self.rule_fixes.items()},
+            "agent_fixes": {key(n): a for n, a in self.agent_fixes.items()},
             "learned": {key(n): c for n, c in self.learned.items()}, "passes": self.passes,
             "inconsistent": self.inconsistent, "seconds": round(self.seconds),
         }
@@ -103,21 +80,23 @@ class Attempt:
     node: Node
     ok: bool
     log: str
-    added: list[str]  # apt packages added by the file-index rule
-    files: list[tuple[str, str, str]]  # (kind, file, apt) behind each rule fix
+    added: list[str]  # apt packages suggested by the agent (kept only if ok)
     runtime: list[list[str]]  # [[soname, apt], ...]
     seconds: float
     recipe: str
+    reasons: list[str] = field(default_factory=list)  # the agent's reason for each kept suggestion
+    constraint: Suggestion | None = None  # the agent says: another version of a dependency / of R
+    history: list[dict] = field(default_factory=list)  # every suggestion and the log it produced
 
 
 class Scanner:
     def __init__(self, db: Database, docker: Docker, platform: Platform, cache: Path, jobs: int = 4,
-                 file_index: FileIndex | None = None, retry_failed: bool = False, max_rule_rounds: int = 3,
+                 agent=None, retry_failed: bool = False, max_rounds: int = 6,
                  timeout: int = 3600, archive=None):
         self.db, self.docker, self.platform, self.jobs = db, docker, platform, jobs
         self.cache = cache.resolve() / platform.name
-        self.index, self.retry_failed = file_index, retry_failed
-        self.max_rule_rounds, self.timeout, self.archive = max_rule_rounds, timeout, archive
+        self.agent, self.retry_failed = agent or NoAgent(), retry_failed
+        self.max_rounds, self.timeout, self.archive = max_rounds, timeout, archive
         self.pv: dict[Node, PackageVersion] = {}
         self.deps: dict[Node, list[Node]] = {}  # direct dependencies, as nodes
         self.root_node: dict[str, Node] = {}
@@ -207,42 +186,44 @@ class Scanner:
         return ""
 
     def test(self, node: Node, image: str, apt: list[str]) -> Attempt:
+        """Install; on failure ask the agent, apply its suggestion, install again (loop)."""
         start = time.monotonic()
         added: list[str] = []
-        files: list[tuple[str, str, str]] = []
-        tried: set[str] = set()
-        rounds = 0
-        while True:
+        reasons: list[str] = []
+        history: list[dict] = []
+        constraint = None
+        for _ in range(self.max_rounds + 1):
             try:
                 ok, log, runtime, recipe = self._install(node, image, sorted(set(apt) | set(added)))
             except Exception as e:  # infrastructure error: a failed attempt, not a crashed scan
                 ok, log, runtime, recipe = False, f"REBEL: harness error: {e!r}", [], ""
-            if ok or not self.index or rounds >= self.max_rule_rounds * 2:
+            if history:
+                history[-1]["log"] = log[-3000:]
+            if ok or len(history) >= self.max_rounds:
                 break
-            if log.startswith("REBEL: apt-get failed") and added:
-                tried.add(added.pop())  # the last guess broke apt (a conflict): drop it, try the next
-                if files and files[-1][2] in tried:
-                    files.pop()
-                rounds += 1
-                if rounds > self.max_rule_rounds * 2:
-                    break
-                continue
-            hits = self.index.explain(log)
-            own = [h for h in hits if h["missing"].startswith(("apt:", "deb:")) and h["apt"]]
-            pick = None
-            for hit in own or hits:  # the package's own "deb:" suggestion beats a file lookup
-                a = next((x for x in hit["apt"] if x not in apt and x not in added and x not in tried), None)
-                if a:
-                    pick = a
-                    kind, fname = hit["missing"].split(":", 1)
-                    if kind in FILE_KINDS:
-                        files.append((FILE_KINDS[kind], fname, a))
-                    break
-            if pick is None:
+            s = self.agent.suggest(self.context(node, sorted(set(apt) | set(added)), log, history))
+            history.append({"suggestion": s.to_json(), "log": ""})
+            if s.action == "apt":
+                added += [p for p in s.packages if p not in added and p not in apt]
+                reasons.append(s.reason)
+            elif s.action == "constraint":
+                constraint = s  # applied by re-planning: another version of the package is chosen
                 break
-            added.append(pick)  # one guess at a time: the file index names the missing file's package
-            rounds += 1
-        return Attempt(node, ok, log, added, files, runtime, time.monotonic() - start, recipe)
+            else:
+                break
+        return Attempt(node, ok, log, added, runtime, time.monotonic() - start, recipe, reasons,
+                       None if ok else constraint, history)
+
+    def context(self, node: Node, apt: list[str], log: str, history: list[dict]) -> dict:
+        p = self.platform
+        return {
+            "platform": {"name": p.name, "distribution": p.base_image, "r_version": p.r_version, "arch": p.arch},
+            "package": node[0], "version": node[1],
+            "dependencies": dict(self.closure(node)),
+            "apt_installed": apt,
+            "log": log[-6000:],
+            "history": history,
+        }
 
     def _install(self, node: Node, image: str, apt: list[str]) -> tuple[bool, str, list[list[str]], str]:
         name, version = node
@@ -286,45 +267,35 @@ class Scanner:
     def record(self, a: Attempt, report: ScanReport | None = None) -> int:
         name, version = a.node
         p = self.platform.name
+        dialogue = "" if not a.history else "\n\nAGENT:\n" + json.dumps(a.history, indent=1)[-6000:]
         tid = self.db.record_test(p, "isolate", [name], Status.OK if a.ok else Status.FAILED,
                                   duration_s=a.seconds, dockerfile=a.recipe,
-                                  log_tail="" if a.ok else a.log, r_packages={name: version})
-        if a.ok:  # a rule fix is knowledge only once the install passed with it
+                                  log_tail=("" if a.ok else a.log) + dialogue, r_packages={name: version})
+        if a.ok:  # an agent suggestion is knowledge only once the install passed with it
+            why = " | ".join(r for r in a.reasons if r) or "suggested by the discovery agent"
             for apt in a.added:
-                self.db.add_apt_requirement(p, name, version, apt, "build", decided_by="rule",
-                                            evidence="file index: ships a file the failure log named as missing",
-                                            test_id=tid)
-            for kind, fname, apt in a.files:
-                self.db.add_file_requirement(p, name, version, kind, fname, apt, tid)
+                self.db.add_apt_requirement(p, name, version, apt, "build", decided_by="agent",
+                                            evidence=f"agent ({self.agent.name}): {why}"[:2000], test_id=tid)
             self.db.confirm_build_requirements(p, {name: version}, tid)
             for soname, apt in a.runtime:
                 self.db.add_apt_requirement(p, name, version, apt, "runtime", evidence=f"links {soname}",
                                             test_id=tid, decided_by="test")
                 self.db.add_file_requirement(p, name, version, "soname", soname, apt, tid)
         else:
-            self.db.record_failure(p, name, version, failures.classify(a.log), a.log)
-            if lim := r_limit(a.log, self.platform.r_version):
-                op, rv, why = lim
-                self.db.add_learned_constraint(p, name, version, "R", op, rv, why, tid, decided_by="rule")
+            self.db.record_failure(p, name, version, failures.classify(a.log), a.log + dialogue)
+            if c := a.constraint:  # re-planning will test whether the other version passes
+                self.db.add_learned_constraint(p, name, version, c.dep, c.op, c.version,
+                                               f"agent ({self.agent.name}): {c.reason}"[:2000], tid,
+                                               decided_by="agent")
                 if report is not None:
-                    report.learned[a.node] = f"R {op} {rv}"
-            elif m := _DEP_HEADER_ERROR.search(a.log):
-                dep = m.group(1)
-                dv = next((v for d, v in self.closure(a.node) if d == dep), None)
-                if dv and dep != name:
-                    self.db.add_learned_constraint(p, name, version, dep, "<", dv,
-                                                   f"does not compile against the headers of {dep} {dv}",
-                                                   tid, decided_by="rule")
-                    if report is not None:
-                        report.learned[a.node] = f"{dep} < {dv}"
+                    report.learned[a.node] = f"{c.dep} {c.op} {c.version}"
         return tid
 
     def run(self, roots: list[str], max_passes: int = 3) -> ScanReport:
-        """Scan; when a rule learned that a version does not fit this R, re-plan and scan again
+        """Scan; when the agent said a version needs another dependency (or R), re-plan and scan again
         (only the new versions and their dependants are built: the rest is cached)."""
         t0 = time.monotonic()
         report = ScanReport()
-        self.learn_from_failures(report)
         for _ in range(max_passes):
             report.passes += 1
             before = len(report.learned)
@@ -336,27 +307,10 @@ class Scanner:
             self.retry_failed = False  # later passes build only the versions the new constraints chose
             if len(report.learned) == before:
                 break
-            print(f"pass {report.passes}: {len(report.learned) - before} versions do not fit R "
-                  f"{self.platform.r_version}; re-planning", flush=True)
+            print(f"pass {report.passes}: the agent stepped back {len(report.learned) - before} versions; "
+                  "re-planning", flush=True)
         report.seconds = time.monotonic() - t0
         return report
-
-    def learn_from_failures(self, report: ScanReport) -> None:
-        """Apply the R-limit rule to failures recorded before the rule existed."""
-        p = self.platform.name
-        done = {k for k, v in self.db.learned_constraints(p).items() if any(r.name == "R" for r in v)}
-        rows = self.db.conn.execute(
-            "SELECT t.id, r.name, r.version, t.log_tail FROM install_test t "
-            "JOIN test_r_package r ON r.test_id = t.id "
-            "WHERE t.platform = ? AND t.kind = 'isolate' AND t.status != 'ok'", (p,)).fetchall()
-        for tid, name, version, log in rows:
-            if (name, version) in done:
-                continue
-            if lim := r_limit(log or "", self.platform.r_version):
-                op, rv, why = lim
-                self.db.add_learned_constraint(p, name, version, "R", op, rv, why, tid, decided_by="rule")
-                report.learned[(name, version)] = f"R {op} {rv}"
-                done.add((name, version))
 
     def _pass(self, roots: list[str], report: ScanReport) -> None:
         self.plan(roots, report)
@@ -403,8 +357,8 @@ class Scanner:
                     a = fut.result()
                     self.record(a, report)
                     state[n] = "ok" if a.ok else "failed"
-                    if a.added:
-                        report.rule_fixes[n] = a.added
+                    if a.added and a.ok:
+                        report.agent_fixes[n] = a.added
                     if not a.ok:
                         report.failed[n] = failures.classify(a.log)
                     done_count += 1
