@@ -28,7 +28,7 @@ from pathlib import Path
 
 from rebel.models import Ecosystem, PackageVersion, Platform, Requirement, Status
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -128,6 +128,9 @@ CREATE TABLE IF NOT EXISTS learned_constraint (
     evidence    TEXT NOT NULL,
     test_id     INTEGER REFERENCES install_test(id),
     decided_by  TEXT NOT NULL DEFAULT '',  -- agent, person, resolver
+    -- 'trial': suggested by the agent, used only by the scan to re-plan, until the
+    -- install of the version chosen with it passes ('confirmed') or fails (deleted)
+    status      TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('trial', 'confirmed')),
     PRIMARY KEY (platform, package, version, dep, op, dep_version)
 );
 
@@ -213,6 +216,11 @@ class Database:
                 cols = [r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")]
                 if cols and "decided_by" not in cols:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN decided_by TEXT NOT NULL DEFAULT ''")
+        if version < 8:
+            cols = [r[1] for r in self.conn.execute("PRAGMA table_info(learned_constraint)")]
+            if cols and "status" not in cols:
+                self.conn.execute("ALTER TABLE learned_constraint ADD COLUMN status TEXT NOT NULL "
+                                  "DEFAULT 'confirmed' CHECK (status IN ('trial', 'confirmed'))")
         self.conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 
     def add_file_requirement(
@@ -239,15 +247,33 @@ class Database:
 
     def add_learned_constraint(
         self, platform: str, package: str, version: str, dep: str, op: str, dep_version: str,
-        evidence: str, test_id: int | None = None, decided_by: str = "",
+        evidence: str, test_id: int | None = None, decided_by: str = "", status: str = "confirmed",
     ) -> None:
         with self.conn:
             self.conn.execute(
                 "INSERT OR REPLACE INTO learned_constraint "
-                "(platform, package, version, dep, op, dep_version, evidence, test_id, decided_by) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (platform, package, version, dep, op, dep_version, evidence, test_id, decided_by),
+                "(platform, package, version, dep, op, dep_version, evidence, test_id, decided_by, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (platform, package, version, dep, op, dep_version, evidence, test_id, decided_by, status),
             )
+
+    def trial_constraints(self, platform: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM learned_constraint WHERE platform = ? AND status = 'trial' "
+                                 "ORDER BY package, version, dep", (platform,))
+        return [dict(r) for r in rows]
+
+    def settle_constraint(self, platform: str, package: str, version: str, dep: str, op: str,
+                          dep_version: str, test_id: int | None) -> None:
+        """A trial constraint: confirmed by test ``test_id`` (it passed with it), or dropped (None)."""
+        key = (platform, package, version, dep, op, dep_version)
+        where = "platform = ? AND package = ? AND version = ? AND dep = ? AND op = ? AND dep_version = ?"
+        with self.conn:
+            if test_id is None:
+                self.conn.execute(f"DELETE FROM learned_constraint WHERE {where} AND status = 'trial'", key)
+            else:
+                self.conn.execute(f"UPDATE learned_constraint SET status = 'confirmed', test_id = ?, "
+                                  f"evidence = evidence || ' | confirmed by test ' || ? WHERE {where}",
+                                  (test_id, test_id, *key))
 
     def add_group_conflict(self, platform: str, members: dict[str, str], evidence: str,
                            test_id: int | None = None, decided_by: str = "") -> None:
@@ -262,6 +288,13 @@ class Database:
         rows = self.conn.execute("SELECT members FROM group_conflict WHERE platform = ? ORDER BY id", (platform,))
         return [dict(json.loads(r[0])) for r in rows]
 
+    def last_isolate_test(self, platform: str, name: str, version: str) -> int | None:
+        row = self.conn.execute(
+            """SELECT t.id FROM test_r_package r JOIN install_test t ON t.id = r.test_id
+               WHERE t.platform = ? AND t.kind = 'isolate' AND r.name = ? AND r.version = ?
+               ORDER BY t.id DESC LIMIT 1""", (platform, name, version)).fetchone()
+        return row[0] if row else None
+
     def last_isolate_status(self, platform: str) -> dict[tuple[str, str], str]:
         """{(name, version): status of its latest single-package test}."""
         rows = self.conn.execute(
@@ -270,12 +303,12 @@ class Database:
                WHERE t.platform = ? AND t.kind = 'isolate' ORDER BY t.id""", (platform,))
         return {(r["name"], r["version"]): r["status"] for r in rows}
 
-    def learned_constraints(self, platform: str) -> dict[tuple[str, str], list[Requirement]]:
-        """{(package, version): [Requirement, ...]} for a platform."""
+    def learned_constraints(self, platform: str, trial: bool = False) -> dict[tuple[str, str], list[Requirement]]:
+        """{(package, version): [Requirement, ...]} for a platform (confirmed only, unless ``trial``)."""
         out: dict[tuple[str, str], list[Requirement]] = {}
         for r in self.conn.execute(
             "SELECT package, version, dep, op, dep_version FROM learned_constraint WHERE platform = ? "
-            "ORDER BY package, version, dep", (platform,)
+            + ("" if trial else "AND status = 'confirmed' ") + "ORDER BY package, version, dep", (platform,)
         ):
             out.setdefault((r["package"], r["version"]), []).append(Requirement(r["dep"], r["op"], r["dep_version"]))
         return out

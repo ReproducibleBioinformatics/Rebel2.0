@@ -58,6 +58,8 @@ class ScanReport:
     impossible: dict[str, str] = field(default_factory=dict)  # root -> resolver reason
     agent_fixes: dict[Node, list[str]] = field(default_factory=dict)  # node -> apt added by the agent
     learned: dict[Node, str] = field(default_factory=dict)  # node -> constraint suggested by the agent
+    confirmed: list[str] = field(default_factory=list)  # agent constraints the next install proved right
+    rejected: list[str] = field(default_factory=list)  # agent constraints that did not make it pass
     passes: int = 0
     inconsistent: int = 0  # nodes seen with different dependency versions in different plans
     seconds: float = 0
@@ -71,6 +73,7 @@ class ScanReport:
             "blocked": {key(n): key(d) for n, d in self.blocked.items()},
             "agent_fixes": {key(n): a for n, a in self.agent_fixes.items()},
             "learned": {key(n): c for n, c in self.learned.items()}, "passes": self.passes,
+            "confirmed": self.confirmed, "rejected": self.rejected,
             "inconsistent": self.inconsistent, "seconds": round(self.seconds),
         }
 
@@ -100,11 +103,12 @@ class Scanner:
         self.pv: dict[Node, PackageVersion] = {}
         self.deps: dict[Node, list[Node]] = {}  # direct dependencies, as nodes
         self.root_node: dict[str, Node] = {}
+        self.retry_names: set[str] = set()  # packages with a constraint on trial: build again
 
     # -- planning ---------------------------------------------------------------
 
     def plan(self, roots: list[str], report: ScanReport) -> None:
-        resolver = Resolver(self.db, self.archive)
+        resolver = Resolver(self.db, self.archive, trial=True)  # trial constraints are tested here
         for i, root in enumerate(roots, 1):
             plan = resolver.resolve([PackageSpec.parse(root)], self.platform)
             if not plan.ok:
@@ -283,21 +287,28 @@ class Scanner:
                 self.db.add_file_requirement(p, name, version, "soname", soname, apt, tid)
         else:
             self.db.record_failure(p, name, version, failures.classify(a.log), a.log + dialogue)
-            if c := a.constraint:  # re-planning will test whether the other version passes
+            if c := a.constraint:  # on trial: the next pass re-plans with it and tests the result
                 self.db.add_learned_constraint(p, name, version, c.dep, c.op, c.version,
                                                f"agent ({self.agent.name}): {c.reason}"[:2000], tid,
-                                               decided_by="agent")
+                                               decided_by="agent", status="trial")
                 if report is not None:
                     report.learned[a.node] = f"{c.dep} {c.op} {c.version}"
         return tid
 
     def run(self, roots: list[str], max_passes: int = 3) -> ScanReport:
-        """Scan; when the agent said a version needs another dependency (or R), re-plan and scan again
-        (only the new versions and their dependants are built: the rest is cached)."""
+        """Scan; when the agent said a version needs another dependency (or R), store that as a
+        trial constraint, re-plan and scan again (only the new versions and their dependants are
+        built: the rest is cached). A trial constraint is kept only if the version chosen with it
+        installs; otherwise it is deleted."""
         t0 = time.monotonic()
         report = ScanReport()
+        p = self.platform.name
+        for c in self.db.trial_constraints(p):  # left over by an interrupted scan: never tested
+            self._settle(c, None, report)
         for _ in range(max_passes):
             report.passes += 1
+            trials = self.db.trial_constraints(p)
+            self.retry_names = {c["package"] for c in trials}
             before = len(report.learned)
             for f in ("roots", "nodes", "failed", "blocked", "impossible"):
                 getattr(report, f).clear()
@@ -305,12 +316,25 @@ class Scanner:
             self.pv, self.deps, self.root_node = {}, {}, {}
             self._pass(roots, report)
             self.retry_failed = False  # later passes build only the versions the new constraints chose
+            for c in trials:  # the package, built after the constraint with the versions it chose: ok?
+                tids = [self.db.last_isolate_test(p, *n) for n in sorted(self.deps)
+                        if n[0] == c["package"] and report.nodes.get(n) == "ok"]
+                tids = [t for t in tids if t and t > (c["test_id"] or 0)]
+                self._settle(c, tids[0] if tids else None, report)
             if len(report.learned) == before:
                 break
             print(f"pass {report.passes}: the agent stepped back {len(report.learned) - before} versions; "
                   "re-planning", flush=True)
+        for c in self.db.trial_constraints(p):  # no pass left to test them
+            self._settle(c, None, report)
         report.seconds = time.monotonic() - t0
         return report
+
+    def _settle(self, c: dict, test_id: int | None, report: ScanReport) -> None:
+        self.db.settle_constraint(c["platform"], c["package"], c["version"], c["dep"], c["op"],
+                                  c["dep_version"], test_id)
+        text = f"{c['package']}@{c['version']} needs {c['dep']} {c['op']} {c['dep_version']}"
+        (report.confirmed if test_id else report.rejected).append(text)
 
     def _pass(self, roots: list[str], report: ScanReport) -> None:
         self.plan(roots, report)
@@ -329,7 +353,7 @@ class Scanner:
         for n in self.deps:
             if last.get(n) == "ok" and self.cached(n):
                 state[n] = "ok"
-            elif last.get(n) == "failed" and not self.retry_failed:
+            elif last.get(n) == "failed" and not self.retry_failed and n[0] not in self.retry_names:
                 state[n] = "failed"
                 report.failed[n] = "earlier"
         print(f"{len(self.deps)} package versions, {sum(s == 'ok' for s in state.values())} already ok, "

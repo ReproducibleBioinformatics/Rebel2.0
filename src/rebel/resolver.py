@@ -78,16 +78,20 @@ def _deps_satisfiable(pv: PackageVersion, by_name, r_version: str) -> bool:
 
 
 class Resolver:
-    def __init__(self, db: Database, archive=None, max_rounds: int = 25, prefer_verified: bool = True):
+    def __init__(self, db: Database, archive=None, max_rounds: int = 25, prefer_verified: bool = True,
+                 trial: bool = False):
         """``archive``: an object with ``walk(name, known)`` (``CranArchive``), or None
         to resolve from the database only (offline).
 
         ``prefer_verified``: among the versions that fit, take the one already
         verified on the platform (the "safe path") before a newer, untested one.
+
+        ``trial``: also use the constraints still on trial (only the scan, to test them).
         """
         self.db = db
         self.archive = archive
         self.prefer_verified = prefer_verified
+        self.trial = trial
         self.max_rounds = max_rounds
         self.archive_log: list[str] = []
 
@@ -117,7 +121,7 @@ class Resolver:
             by_name[name].sort(key=lambda p: rversion.parse_version(p.version), reverse=True)
         roots = {s.name: s for s in specs}
         r_version = platform.r_version
-        learned = self.db.learned_constraints(platform.name)
+        learned = self.db.learned_constraints(platform.name, self.trial)
         # learned constraints on R itself ("Deriv 4.2.0 needs R >= 4.4", undeclared in DESCRIPTION)
         self._learned_r = {k: [r for r in v if r.name == "R"] for k, v in learned.items()}
         learned = {k: [r for r in v if r.name != "R"] for k, v in learned.items()}
@@ -268,7 +272,7 @@ class Resolver:
             for older in self._older_versions(blocker, by_name, current.version):
                 if older.version in banned[blocker] or not self._ok(older, blocker_reqs, r_version):
                     continue
-                needs = [r for r in older.runtime_deps + self.db.learned_constraints(platform.name).get(
+                needs = [r for r in older.runtime_deps + self.db.learned_constraints(platform.name, self.trial).get(
                     (older.name, older.version), []) if r.name == name]
                 if not any(all(rversion.satisfies(a.version, r.op, r.version) for r in needs) for a in viable):
                     continue

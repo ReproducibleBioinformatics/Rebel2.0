@@ -24,8 +24,9 @@ Output, one of::
 
     {"action": "apt", "packages": ["libudunits2-dev"], "reason": "..."}
     {"action": "constraint", "dep": "R", "op": ">=", "version": "4.4.0", "reason": "..."}
-         # this version of the package needs another version of a dependency (or of R):
-         # REBEL stores it and re-plans, so another version gets chosen
+         # this version of the package needs another version of a dependency (or of R),
+         # undeclared in its DESCRIPTION: REBEL stores it *on trial* and re-plans; it becomes
+         # knowledge only if the version chosen with it installs, otherwise it is deleted
     {"action": "give_up", "reason": "..."}
 
 The agent may use any tool it likes (web search, ``rebel contents which`` to

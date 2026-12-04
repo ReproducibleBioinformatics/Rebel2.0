@@ -1,7 +1,7 @@
 # REBEL 2.0 knowledge base (exploratory)
 
 `rebel.sqlite` is the database produced by the prototype runs described in
-[`docs/RESULTS.md`](../docs/RESULTS.md). Schema version 7, documented inline in
+[`docs/RESULTS.md`](../docs/RESULTS.md). Schema version 8, documented inline in
 [`src/rebel/db.py`](../src/rebel/db.py).
 
 | Table | Content |
@@ -12,7 +12,7 @@
 | `test_r_package`, `test_apt_package` | complete manifest of every successful build: each R and apt package with its exact version |
 | `apt_requirement` | per R package version and platform: apt packages needed to build and at run time, with evidence, the confirming test and who decided it (`decided_by`: `test`, `rule`, `agent`, `person`) |
 | `file_requirement` | the same needs as files (headers, programs, sonames): stable across Ubuntu releases |
-| `learned_constraint` | incompatibilities CRAN does not declare, learned from failed builds: upper bounds on a dependency (`RcppArmadillo < 15`) or on R itself (`Deriv 4.3.0` needs R >= 4.4), with `decided_by` |
+| `learned_constraint` | incompatibilities CRAN does not declare, learned from failed builds: upper bounds on a dependency (`RcppArmadillo < 15`) or on R itself (`Deriv 4.3.0` needs R >= 4.4), with `decided_by`. A constraint suggested by the agent is `status = trial` (used only by the scan to re-plan) until the install of the version chosen with it passes (`confirmed`, with that test) or fails (deleted) |
 | `group_conflict` | relations between packages found by putting them together: versions that cannot share one environment, or a package that builds but does not load next to the others |
 | `failure` | every failed build seen, its log, class and fix (triage log), including the large-scale run over the 1,000 REBEL 1.0 packages |
 

@@ -136,6 +136,32 @@ def test_learned_incompatibility_is_honoured(db):
     assert after.ok and after.versions["Matrix"] == "1.6-4"
 
 
+def test_agent_constraint_is_used_only_by_the_scan_until_confirmed(db):
+    """An agent constraint is on trial: only the scan re-plans with it; the resolver used for
+    builds ignores it until an install passes with it (then confirmed) or it is dropped."""
+    from rebel.models import Status
+
+    from rebel.resolver import Resolver
+
+    archive = FakeArchive()
+    args = (PLATFORM.name, "SeuratObjectLike", "5.4.0", "Matrix", "<", "1.6-5")
+    db.add_learned_constraint(*args, evidence="agent: as_cholmod_sparse", decided_by="agent", status="trial")
+
+    def matrix(trial):
+        plan = Resolver(db, archive, trial=trial).resolve([PackageSpec.parse("SeuratObjectLike")], PLATFORM)
+        return plan.versions["Matrix"]
+
+    assert matrix(trial=False) == "1.6-5" and matrix(trial=True) == "1.6-4"
+    db.settle_constraint(*args, test_id=None)  # the install with it failed: gone
+    assert db.trial_constraints(PLATFORM.name) == [] and matrix(trial=True) == "1.6-5"
+
+    db.add_learned_constraint(*args, evidence="agent: as_cholmod_sparse", decided_by="agent", status="trial")
+    tid = db.record_test(PLATFORM.name, "isolate", ["SeuratObjectLike"], Status.OK,
+                         r_packages={"SeuratObjectLike": "5.4.0"})
+    db.settle_constraint(*args, test_id=tid)  # it passed: knowledge, for every resolver
+    assert matrix(trial=False) == "1.6-4"
+
+
 def test_learned_constraint_never_adds_packages(db):
     db.add_learned_constraint(PLATFORM.name, "DBI", "1.2.3", "Matrix", "<", "1.6-5", evidence="test")
     _, plan = _resolve(db, "DBI")

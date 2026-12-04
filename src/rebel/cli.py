@@ -256,6 +256,7 @@ def cmd_scan(db: Database, args) -> int:
     for st in report.nodes.values():
         nodes[st] = nodes.get(st, 0) + 1
     print(f"requests: {counts}; package versions: {nodes}; agent fixes: {len(report.agent_fixes)}; "
+          f"agent constraints: {len(report.confirmed)} confirmed, {len(report.rejected)} rejected; "
           f"{report.seconds / 3600:.1f} h")
     if args.report:
         Path(args.report).write_text(json.dumps(report.to_json(), indent=1))
